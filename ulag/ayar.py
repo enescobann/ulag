@@ -1,0 +1,76 @@
+"""ulag/ayar.py — çalışma anı yolları (S10f, 28 Kas 2026): makineye özgü sabit yollar tek yerde.
+
+Her anahtar şu sırayla çözülür:
+  1. ortam değişkeni (ULAG_<ANAHTAR>, ör. ULAG_LLAMA_DIZINI);
+  2. ayar dosyası: $XDG_CONFIG_HOME/ulag/ayar.json (yoksa ~/.config/ulag/ayar.json); `ulag kur` yazar;
+  3. geliştirme varsayılanı (ulag/_gelistirme.py; yalnız araştırma deposunda ve yalnız o yol varsa).
+Hiçbiri yoksa yol() None döner; çağıran açık bir hata verir ("önce `ulag kur`").
+
+Anahtarlar:
+  paket         model paketi dizini (manifest.json'lı; ulag.paket). Kütüphane ve komut satırı kullanır; deney düzeneği yalnız ULAG_PAKET'e bakar.
+  llama_dizini  llama.cpp b11972 paylaşımlı kütüphaneleri (libllama.so, libggml*.so; CUDA arka ucu dahil)
+  shim          libbrain_shim.so (ulag/brain_shim.c'den derlenir; `ulag kur` derler)
+  piper_ses     Piper ses modeli (.onnx; yanında .onnx.json). Yalnız TTS eklentisi (ulag_piper) kullanır.
+  sherpa_site   sherpa_onnx'un normal içe aktarımla bulunamadığı geliştirme ortamı için ek site-packages (kurulumda gerekmez)
+"""
+import json, os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try: from . import _gelistirme as _G                                  # yalnız araştırma deposunda (dağıtıma girmez)
+except ImportError: _G = None
+GELISTIRME = dict(getattr(_G, "YOLLAR", {}))
+
+
+def gelistirme(ad, varsayilan=None):
+    """Geliştirme makinesine özgü bir değer (ulag/_gelistirme.py); dosya yoksa varsayılan."""
+    return getattr(_G, ad, varsayilan)
+ANAHTARLAR = ("paket", "llama_dizini", "shim", "piper_ses", "sherpa_site")
+
+
+def ayar_dizini():
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "ulag")
+
+
+def veri_dizini():
+    """Kurulumun indirdiği / derlediği dosyalar ve canlı kayıtlar: $XDG_DATA_HOME/ulag (yoksa ~/.local/share/ulag)."""
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "ulag")
+
+
+def ayar_dosyasi():
+    return os.path.join(ayar_dizini(), "ayar.json")
+
+
+def oku():
+    try:
+        with open(ayar_dosyasi(), encoding="utf-8") as f: d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def yaz(guncel):
+    """Ayar dosyasına anahtarları ekler / günceller (öteki anahtarlar korunur). Dönüş: dosya yolu."""
+    bilinmeyen = set(guncel) - set(ANAHTARLAR)
+    if bilinmeyen: raise KeyError(f"bilinmeyen ayar: {sorted(bilinmeyen)}")
+    d = oku(); d.update({k: v for k, v in guncel.items() if v is not None})
+    os.makedirs(ayar_dizini(), exist_ok=True); p = ayar_dosyasi()
+    with open(p + ".tmp", "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(p + ".tmp", p)
+    return p
+
+
+def kaynak(anahtar):
+    """(değer, nereden) — nereden: 'ortam' | 'ayar' | 'geliştirme' | None."""
+    if anahtar not in ANAHTARLAR: raise KeyError(anahtar)
+    v = os.environ.get("ULAG_" + anahtar.upper())
+    if v: return v, "ortam"
+    v = oku().get(anahtar)
+    if v: return v, "ayar"
+    v = GELISTIRME.get(anahtar)
+    if v and os.path.exists(v): return v, "geliştirme"
+    return None, None
+
+
+def yol(anahtar, varsayilan=None):
+    v, _ = kaynak(anahtar)
+    return v if v else varsayilan

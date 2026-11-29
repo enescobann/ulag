@@ -1,0 +1,49 @@
+# Dağıtım tanımı (S10f, 28 Kas 2026). Kod Apache-2.0; TTS eklentisi ulag_piper ayrı dağıtımdır (GPL-3.0, ulag_piper/pyproject.toml).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ulag"
+version = "0.1.0a0"
+description = "Türkçe çift yönlü sesli asistan: sözü kesmeyen, araya girilebilen, konuşurken dinleyen (tek dizüstü, 8 GB GPU)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Natural Language :: Turkish",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+# Alt sınırlar geliştirme ortamında denenen sürümlerin bir altı; denenen sürümler README "Kurulum"da.
+dependencies = [
+    "numpy>=1.26",
+    "msgpack>=1.0",
+    "onnxruntime>=1.17",
+    "sherpa-onnx>=2.0",
+    "tokenizers>=0.15",
+    "soxr>=0.3",
+    "sounddevice>=0.4.6",
+    "livekit>=1.0",
+    "huggingface_hub>=0.23",
+]
+
+[project.optional-dependencies]
+# CUDA 12 çalışma zamanı tekerleri (~0,6 GB). Sistemde CUDA 12 çalışma zamanı (libcudart.so.12, libcublas.so.12) varsa gerekmez.
+cuda = ["nvidia-cuda-runtime-cu12>=12.4,<13", "nvidia-cublas-cu12>=12.4,<13"]
+
+[project.urls]
+"Model bankası" = "https://huggingface.co/enescobann/ulag-repo"
+Source = "https://github.com/enescobann/ulag"
+
+[project.scripts]
+ulag = "ulag.__main__:main"
+
+[tool.setuptools]
+packages = ["ulag"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+ulag = ["brain_shim.c", "_llama_b11972/*.h", "_llama_b11972/LICENSE", "_llama_b11972/README.md"]

@@ -1,0 +1,143 @@
+"""ulag/asistan.py — S10c (MIMARI §7 S10): kütüphanenin tek giriş noktası.
+
+    from ulag.asistan import Asistan
+    a = Asistan()                                 # paket: verilmezse `ulag kur`'un ayarı (ulag/ayar.py); denetlenir (PaketHatasi)
+    a.baslat()                                    # sunucu + beyin + TTS eklentisi + canlı istemci (ayrı süreçler)
+    a.dinleme("kapat"); a.dinleme("ac")           # aç / kapa;  a.bas() ... a.birak()  bas-konuş
+    for ev in a.olaylar(): ...                    # sıra yöneticisinin olayları (events.jsonl satırları, sözlük)
+    a.mesajlar()                                  # sohbet geçmişi, OpenAI tarzı mesaj listesi (S10e)
+    a.durdur()                                    # temiz kapanış: istemci → sunucu → beyin → eklenti
+
+Bugünkü sistemi değiştirmez: ulag.run'u (ölçüm düzeneğinin de kullandığı yönetici) alt süreç olarak koşturur; süreçlerin kendiliğinden
+kapanması, G24 canlılık kuralı ve kayıtlar aynıdır. Kütüphane GPL içermez: Piper ayrı süreçte (ulag_piper, --tts eklenti).
+mikrofon: "canli" (varsayılan) ya da "dosya:<senaryo.json>" (dosya mikrofonu; sınama ve kullanıcısız koşu; yalnız kaynak deposunda,
+kurulan pakette düzenek modülleri yok). cihaz: sounddevice aygıt adı ya da numarası (canlı; verilmezse sistemin varsayılanı).
+Açık (S10 sonrası): metin girdisi (kulak yerine yazılı kullanıcı sözü) sıra yöneticisinde yeni bir girdi türü ister; henüz yok.
+"""
+import json, os, signal, socket, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class AsistanHatasi(RuntimeError):
+    pass
+
+
+class Asistan:
+    def __init__(self, paket=None, profil=None, mikrofon="canli", cikti=None, kip="ac", aec="livekit", tts="eklenti", kayit=False,
+                 sure_s=0.0, python=None, klavye=False, cihaz=None):
+        from . import paket as P, ayar
+        paket = paket or ayar.yol("paket")                                  # S10f: `ulag kur` ayarı; yoksa paketsiz (geliştirme yolları)
+        self.paket = P.yukle(paket) if paket else None                     # erken ve açık hata (bozuk paket başlatılmaz)
+        self.cihaz = cihaz
+        self.profil = profil or (self.paket.profil if self.paket else "s6")
+        if self.paket and self.profil != self.paket.profil:
+            raise AsistanHatasi(f"profil {self.profil} paketin profiliyle ({self.paket.profil}) uyuşmuyor")
+        self.mikrofon, self.kip, self.aec, self.tts, self.kayit, self.sure_s = mikrofon, kip, aec, tts, kayit, sure_s
+        self.cikti = os.path.abspath(cikti or os.path.join(ayar.veri_dizini(), "kayitlar", time.strftime("%Y%m%d-%H%M%S")))
+        self.python = python or sys.executable
+        self.kontrol = None; self.p = None; self.klavye = klavye       # klavye=True: uçbirim istemciye geçer (boşluk / b / q)
+
+    # ------------------------------------------------------------------ yaşam döngüsü
+    def baslat(self, hazir_s=180):
+        if self.p is not None: raise AsistanHatasi("zaten başlatıldı")
+        if os.path.exists(self.cikti) and os.listdir(self.cikti): raise AsistanHatasi(f"çıktı dizini dolu: {self.cikti}")
+        if self.tts == "eklenti":                                            # S10f: eksik eklenti sunucuyu yarı yolda düşürmesin
+            import importlib.util
+            if importlib.util.find_spec("ulag_piper") is None:
+                raise AsistanHatasi("TTS eklentisi (ulag_piper) kurulu değil: pip install ./ulag_piper (GPL-3.0; ayrı dağıtım)")
+        os.makedirs(os.path.dirname(self.cikti), exist_ok=True)
+        cmd = [self.python, "-m", "ulag.run", "--profile", self.profil, "--tts", self.tts, "--out", self.cikti]
+        if self.mikrofon == "canli":
+            self.kontrol = f"/tmp/ulag_kontrol_{os.getpid()}_{int(time.time())}.sock"
+            cmd += ["--mic", "canli", "--canli_kip", self.kip, "--canli_aec", self.aec, "--canli_kayit", str(int(self.kayit)),
+                    "--canli_max_s", str(self.sure_s), "--canli_kontrol", self.kontrol]
+            if self.cihaz is not None: cmd += ["--canli_device", str(self.cihaz)]
+        elif self.mikrofon.startswith("dosya:"):
+            import importlib.util
+            if importlib.util.find_spec("ulag.filemic") is None:
+                raise AsistanHatasi("dosya mikrofonu yalnız araştırma deposunda var (ölçüm düzeneği); kurulan pakette mikrofon='canli'")
+            cmd += ["--mic", "file:" + os.path.abspath(self.mikrofon[6:])]
+        else: raise AsistanHatasi(f"mikrofon 'canli' ya da 'dosya:<senaryo>' olmalı: {self.mikrofon}")
+        env = dict(os.environ)
+        if self.paket: env["ULAG_PAKET"] = self.paket.kok; env.setdefault("ULAG_PAKET_DENETIM", "tam")
+        self._log = open(self.cikti + ".log", "ab")
+        io = dict(stdin=None, stdout=None, stderr=None) if self.klavye else dict(stdin=subprocess.DEVNULL, stdout=self._log, stderr=subprocess.STDOUT)
+        self.p = subprocess.Popen(cmd, cwd=ROOT, env=env, start_new_session=not self.klavye, **io)
+        t_son = time.monotonic() + hazir_s
+        while not os.path.exists(os.path.join(self.cikti, "p2.ready")):
+            if self.p.poll() is not None: raise AsistanHatasi(f"sistem açılmadan çıktı (rc {self.p.returncode}); günlük {self.cikti}.log")
+            if time.monotonic() > t_son: raise AsistanHatasi(f"sistem {hazir_s} s'de hazır olmadı; günlük {self.cikti}.log")
+            time.sleep(0.1)
+        return self
+
+    def calisiyor(self): return self.p is not None and self.p.poll() is None
+
+    def bekle(self, timeout=None):
+        """Sistem kendiliğinden bitene dek bekle (dosya mikrofonunda senaryolar bitince). Dönüş: çıkış kodu."""
+        return self.p.wait(timeout)
+
+    def durdur(self, timeout=60):
+        """Temiz kapanış: canlıda istemciye 'dur' (sonra süreçler kendiliğinden çıkar). Süre aşılırsa yalnız kendi süreç grubumuza TERM."""
+        if self.p is None: return None
+        if self.p.poll() is None and self.kontrol:
+            try: self._gonder("dur")
+            except OSError: pass
+        try: rc = self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            if self.klavye: self.p.terminate()
+            else: os.killpg(self.p.pid, signal.SIGTERM)
+            rc = self.p.wait(15)
+        self._log.close()
+        return rc
+
+    # ------------------------------------------------------------------ dinleme denetimi (yalnız canlı)
+    def _gonder(self, k):
+        if not self.kontrol: raise AsistanHatasi("dinleme denetimi yalnız canlı mikrofonda")
+        t_son = time.monotonic() + 10
+        while not os.path.exists(self.kontrol):
+            if time.monotonic() > t_son or not self.calisiyor(): raise AsistanHatasi("istemcinin denetim soketi yok")
+            time.sleep(0.05)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5); s.connect(self.kontrol); s.sendall(k.encode() + b"\n")
+            r = s.recv(256).decode().strip()
+        if not r.startswith("tamam"): raise AsistanHatasi(r)
+        return r.split(" ", 1)[1]
+
+    def dinleme(self, ne):
+        if ne not in ("ac", "kapat"): raise ValueError("dinleme('ac' | 'kapat')")
+        return self._gonder(ne)
+
+    def bas(self): return self._gonder("bas")
+    def birak(self): return self._gonder("birak")
+
+    # ------------------------------------------------------------------ çıktılar
+    def mesajlar(self):
+        from .mesajlar import oku
+        return oku(os.path.join(self.cikti, "mesajlar.json"))
+
+    def oturumlar(self):
+        if not os.path.isdir(self.cikti): return []
+        return sorted(d for d in os.listdir(self.cikti) if os.path.isfile(os.path.join(self.cikti, d, "events.jsonl")))
+
+    def olaylar(self, tur=None, takip=True, aralik=0.05):
+        """events.jsonl satırlarını sırayla verir (bütün oturumlar). takip=True: sistem çalıştıkça yeni satırları bekler, durunca biter.
+        tur: yalnız bu olay türleri (ör. {"decision", "play"})."""
+        konum = {}
+        while True:
+            yeni = False
+            for o in self.oturumlar():
+                yol = os.path.join(self.cikti, o, "events.jsonl")
+                with open(yol, encoding="utf-8") as f:
+                    f.seek(konum.get(yol, 0))
+                    while True:
+                        ln = f.readline()
+                        if not ln or not ln.endswith("\n"): break             # yarım satır: sonra
+                        konum[yol] = f.tell(); yeni = True
+                        ev = json.loads(ln)
+                        if tur is None or ev.get("type") in tur: yield ev
+            if not takip or (not yeni and not self.calisiyor()): return
+            if not yeni: time.sleep(aralik)
+
+    def __enter__(self): return self.baslat()
+    def __exit__(self, *a): self.durdur()
