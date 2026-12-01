@@ -24,7 +24,7 @@ DUZENEK = {"fakesys", "filemic", "metrics", "brain_hf", "ear", "prosody", "_geli
 def duzenek():
     p = os.path.join(ROOT, "setup.py")
     if os.path.exists(p):
-        src = open(p).read()
+        src = open(p, encoding="utf-8").read()
         assert set(eval(src.split("DUZENEK = ", 1)[1].split("#")[0].strip())) == DUZENEK, "setup.py DUZENEK ile test listesi ayrıştı"
     return sorted(DUZENEK)
 

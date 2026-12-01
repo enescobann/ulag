@@ -3,15 +3,16 @@ Sentez ulag_piper.motor.PiperTTS ile yapılır (28 Kas: motor bu pakete taşınd
 import argparse, os, queue, socket, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ulag.tts_eklenti import gonder, al
+from ulag import sistem as SI
 
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--sock", required=True); a = ap.parse_args()
-    if os.path.exists(a.sock): os.unlink(a.sock)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); srv.bind(a.sock); srv.listen(1)
-    c, _ = srv.accept(); srv.close(); os.unlink(a.sock)
+    beklenen = SI.anahtar(); srv = SI.dinle(a.sock, 1)                                       # Linux: Unix soketi; Windows: yerel TCP + anahtar (S11c)
+    c, _ = srv.accept(); srv.close(); SI.adres_birak(a.sock)
     m = al(c)
     if not m or m.get("op") != "merhaba": return
+    if SI.tcp_mi(a.sock) and not SI.anahtar_dogru(m.get("anahtar"), beklenen): gonder(c, {"op": "hata", "err": "anahtar yanlış"}); return
     ay = dict(m.get("ayar") or {})
     seed = ay.pop("seed", None); cpus = ay.pop("cpus", None)
     q = queue.Queue(); kilit = threading.Lock(); hazir = {}
@@ -21,7 +22,7 @@ def main():
             from ulag import tts as TT
             if seed is not None and seed >= 0:
                 import onnxruntime as ort; ort.set_seed(int(seed))       # oturum kurulmadan önce (server.py ile aynı sıra)
-            if cpus is None or cpus: os.sched_setaffinity(0, set(cpus if cpus else TT.CPUS))
+            if cpus is None or cpus: SI.cekirdek_sabitle(cpus if cpus else TT.CPUS)
             from ulag_piper.motor import PiperTTS
             t = PiperTTS(**ay); hazir["opts"] = t.opts; hazir["aff"] = {str(k): list(v) for k, v in TT.thread_affinities().items()}
         except Exception as e:

@@ -1,0 +1,7 @@
+ulag/_win/brain_shim.dll — Windows x86_64 beyin ara katmanı (S11c). scripts/win_shim_derle.py ile Linux'ta çapraz derlendi.
+zig 0.14.0; hedef x86_64-windows-gnu (UCRT); kaynak ulag/brain_shim.c sha256 4e26d6d5502073b6527f4610a2112e8a9bec716486c625ea93a6579c0dfbbe3a
+llama.cpp arşivi llama-b11972-bin-win-cuda-12.4-x64.zip sha256 2c8b6e789650f836291e7b1732dc6c11f6b3a1cf86440fc19d14caa2f55237bd
+  llama.dll 87b392d9692635b5338988d3ac28e4641a273135b074379dbd883097b1e11fe2
+  ggml.dll c378f193512cbc64afe120838f7599ca388662397c80ef63325e4281cd7f6dd8
+  ggml-base.dll cd60f40a7095d2f288a2d3215b733be4c7ee403dfd94fdd96a07202dabe94e26
+brain_shim.dll sha256 e8e8d91c99c2195d32bd4ba6b5d0b52732e2e5f354f08eab4bf815fa99bd22dd

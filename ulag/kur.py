@@ -13,9 +13,9 @@
   ulag denetle            bütün parçaların sağlık denetimi (kod 0 = hepsi tamam)
 <veri> = $XDG_DATA_HOME/ulag (yoksa ~/.local/share/ulag).
 """
-import argparse, ctypes, hashlib, importlib.util, json, os, platform, shutil, subprocess, sys, tarfile, tempfile, urllib.request
+import argparse, ctypes, hashlib, importlib.util, json, os, platform, shutil, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
 
-from . import ayar
+from . import ayar, sistem as SI
 
 LLAMA_SURUM = "b11972"
 LLAMA_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_SURUM}/llama-{LLAMA_SURUM}-bin-ubuntu-cuda-12.8-x64.tar.gz"
@@ -34,6 +34,20 @@ PIPER_SES = {   # rhasspy/piper-voices, tr_TR-dfki-medium (ses lisansı CC BY-NC
     "tr_TR-dfki-medium.onnx.json": ("https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json",
                                     "13ebd7810f1b61b5027583cf3131a0a233b6ea81c38f2200ebc4ff41c3cca039"),
 }
+# S11c (Windows): llama.cpp'nin aynı sürümünün Windows CUDA arşivi ve önceden çapraz derlenmiş ara katman (ulag/_win/brain_shim.dll).
+# Arşiv adı ve sağlama toplamları sürüm sayfasından doğrulanınca doldurulur; boşsa Windows kurulumu açık hata verir.
+LLAMA_URL_WIN = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_SURUM}/llama-{LLAMA_SURUM}-bin-win-cuda-12.4-x64.zip"
+LLAMA_ZIP_SHA_WIN = "2c8b6e789650f836291e7b1732dc6c11f6b3a1cf86440fc19d14caa2f55237bd"     # GitHub sürüm sayfası (30 Kas doğrulandı)
+LLAMA_SHA_WIN = {           # ara katman bu üçünün dışa aktarımlarıyla bağlandı (ulag/_win/DERLEME.txt)
+    "llama.dll": "87b392d9692635b5338988d3ac28e4641a273135b074379dbd883097b1e11fe2",
+    "ggml.dll": "c378f193512cbc64afe120838f7599ca388662397c80ef63325e4281cd7f6dd8",
+    "ggml-base.dll": "cd60f40a7095d2f288a2d3215b733be4c7ee403dfd94fdd96a07202dabe94e26",
+    "ggml-cuda.dll": "d65effdcef92dc84a6cc82901ab144b45999c3c1d0e303a711f0c4e0eee42601",
+    "libomp.dll": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c",
+}
+SHIM_WIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_win", "brain_shim.dll")
+SHIM_WIN_SHA = "e8e8d91c99c2195d32bd4ba6b5d0b52732e2e5f354f08eab4bf815fa99bd22dd"          # scripts/win_shim_derle.py çıktısı
+WIN = os.name == "nt"
 HF_DEPO = "enescobann/ulag-repo"      # model bankası (yalnız başkalarının modelleri; kart depoda)
 PAKET_ALT = "paket"
 PY_MODULLER = (("numpy", "numpy"), ("msgpack", "msgpack"), ("onnxruntime", "onnxruntime"), ("sherpa_onnx", "sherpa-onnx"),
@@ -57,7 +71,7 @@ def _mb(n): return f"{n / 1e6:,.0f} MB".replace(",", ".")
 
 def _onay(soru, evet):
     if evet: return True
-    if not sys.stdin.isatty(): raise KurulumHatasi(f"{soru} — etkileşimsiz uçbirim; onay için --evet ver")
+    if not SI.uc_mu(): raise KurulumHatasi(f"{soru} — etkileşimsiz uçbirim; onay için --evet ver")
     return input(f"{soru} [e/H] ").strip().lower() in ("e", "evet", "y", "yes")
 
 
@@ -108,7 +122,28 @@ def _modul_var(ad):
 
 
 def _llama_tamam(d):
+    if WIN: return bool(d) and bool(LLAMA_SHA_WIN) and all(os.path.isfile(os.path.join(d, f)) for f in LLAMA_SHA_WIN)
     return bool(d) and all(os.path.isfile(os.path.join(d, f)) for f in list(LLAMA_SHA) + ["libllama.so"])
+
+
+def _llama_kopyala_win(kaynak, hedef):
+    """Windows: zip (ya da dizin) → llama.dll, ggml*.dll, LICENSE düz olarak; sağlama toplamları denetlenir."""
+    istenen = lambda b: b in LLAMA_SHA_WIN or (b.startswith("ggml-cpu-") and b.endswith(".dll")) or b.startswith("LICENSE")
+    tmp = hedef + ".yeni"; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    if os.path.isdir(kaynak):
+        for b in os.listdir(kaynak):
+            if istenen(b) and os.path.isfile(os.path.join(kaynak, b)): shutil.copy2(os.path.join(kaynak, b), os.path.join(tmp, b))
+    else:
+        with zipfile.ZipFile(kaynak) as z:
+            for m in z.infolist():
+                b = os.path.basename(m.filename)
+                if m.is_dir() or not istenen(b): continue
+                with z.open(m) as src, open(os.path.join(tmp, b), "wb") as dst: shutil.copyfileobj(src, dst)
+    hatalar = [f"eksik: {b}" if not os.path.isfile(os.path.join(tmp, b)) else f"sağlama toplamı tutmuyor: {b}"
+               for b, h in LLAMA_SHA_WIN.items() if not os.path.isfile(os.path.join(tmp, b)) or _sha(os.path.join(tmp, b)) != h]
+    if hatalar: raise KurulumHatasi(f"llama.cpp {LLAMA_SURUM} Windows dosyaları beklenenden farklı ({kaynak}):\n  " + "\n  ".join(hatalar))
+    if os.path.isdir(hedef): shutil.rmtree(hedef)
+    os.replace(tmp, hedef)
 
 
 # ------------------------------------------------------------------------------------------------ adımlar
@@ -143,6 +178,21 @@ def _llama_kopyala(kaynak, hedef):
 
 def llama_kur(veri, kaynak=None, evet=False):
     hedef = os.path.join(veri, f"llama-{LLAMA_SURUM}")
+    if WIN:
+        if not LLAMA_URL_WIN or not LLAMA_SHA_WIN: raise KurulumHatasi("bu sürümde Windows llama.cpp arşivi tanımlı değil")
+        if kaynak is None and _llama_tamam(hedef) and all(_sha(os.path.join(hedef, b)) == h for b, h in LLAMA_SHA_WIN.items()):
+            print(f"✓ llama.cpp {LLAMA_SURUM} zaten kurulu: {hedef}"); return hedef
+        if kaynak is None:
+            n = _boyut_url(LLAMA_URL_WIN)
+            if not _onay(f"llama.cpp {LLAMA_SURUM} Windows CUDA arşivi indirilecek ({_mb(n) if n else 'boyut bilinmiyor'}; {LLAMA_URL_WIN})", evet):
+                raise KurulumHatasi("llama.cpp indirmesi onaylanmadı (yerel kopya için --llama-kaynak)")
+            ind = tempfile.mkdtemp(prefix="indirme_llama_", dir=veri)
+            kaynak = _indir(LLAMA_URL_WIN, os.path.join(ind, os.path.basename(LLAMA_URL_WIN)))
+        if os.path.isfile(kaynak) and _sha(kaynak) != LLAMA_ZIP_SHA_WIN:
+            raise KurulumHatasi(f"llama.cpp Windows arşivinin sağlama toplamı tutmuyor (kullanılmadı: {kaynak})")
+        _llama_kopyala_win(kaynak, hedef)
+        print(f"✓ llama.cpp {LLAMA_SURUM} kütüphaneleri: {hedef}")
+        return hedef
     if kaynak is None and _llama_tamam(hedef) and all(_sha(os.path.join(hedef, b)) == h for b, h in LLAMA_SHA.items()):
         print(f"✓ llama.cpp {LLAMA_SURUM} zaten kurulu: {hedef}"); return hedef
     if kaynak is None:
@@ -157,6 +207,11 @@ def llama_kur(veri, kaynak=None, evet=False):
 
 
 def shim_derle(llama_dizini):
+    if WIN:                                                   # S11c: Windows'ta derleyici beklenmez; önceden derlenmiş DLL
+        if not os.path.isfile(SHIM_WIN): raise KurulumHatasi(f"önceden derlenmiş ara katman pakette yok: {SHIM_WIN}")
+        if SHIM_WIN_SHA and _sha(SHIM_WIN) != SHIM_WIN_SHA: raise KurulumHatasi("ara katman DLL'inin sağlama toplamı tutmuyor")
+        cikti = os.path.join(llama_dizini, "brain_shim.dll"); shutil.copy2(SHIM_WIN, cikti)
+        print(f"✓ beyin ara katmanı (önceden derlenmiş): {cikti}"); return cikti
     cc = _gcc()
     if not cc: raise KurulumHatasi("C derleyicisi yok (beyin ara katmanı için gcc gerekir): sudo apt install gcc")
     cikti = os.path.join(llama_dizini, "libbrain_shim.so")
@@ -220,8 +275,8 @@ def piper_kur(veri, ses=None, evet=False):
 def kur(a):
     veri = ayar.veri_dizini(); os.makedirs(veri, exist_ok=True)
     print(f"kurulum dizini: {veri}")
-    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
-        raise KurulumHatasi(f"yalnız Linux x86_64 destekleniyor (bu makine {platform.system()} {platform.machine()})")
+    if platform.system() not in ("Linux", "Windows") or platform.machine() not in ("x86_64", "AMD64"):
+        raise KurulumHatasi(f"yalnız Linux ve Windows x86_64 destekleniyor (bu makine {platform.system()} {platform.machine()})")
     gpu = _nvidia()
     print(f"{'✓' if gpu else '✗'} NVIDIA: {gpu or 'nvidia-smi bulunamadı (beyin CUDA ister; sürücüyü kurun)'}")
     eksik = [pip for mod, pip in PY_MODULLER if not _modul_var(mod)]
@@ -254,10 +309,11 @@ def denetle(paket_tam=True):
         ad = lambda i: sd.query_devices(i)["name"] if i is not None and i >= 0 else "yok"
         satir(True, "ses aygıtları", f"giriş: {ad(gi)} · çıkış: {ad(go)}")
     except Exception as e:
-        satir(False, "ses aygıtları", f"PortAudio açılamadı ({e}); sudo apt install libportaudio2")
+        satir(False, "ses aygıtları", f"PortAudio açılamadı ({e})" + ("" if WIN else "; sudo apt install libportaudio2"))
     gpu = _nvidia(); satir(bool(gpu), "NVIDIA", gpu or "nvidia-smi yok")
     from . import brain as B
-    nv = [d for d in B._nv_dizinleri() if os.path.exists(os.path.join(d, "cuda_runtime/lib/libcudart.so.12"))]
+    rt = os.path.join("cuda_runtime", "bin", "cudart64_12.dll") if WIN else "cuda_runtime/lib/libcudart.so.12"
+    nv = [d for d in B._nv_dizinleri() if os.path.exists(os.path.join(d, rt))]
     import ctypes.util
     sistem_cuda = None if nv else ctypes.util.find_library("cudart")
     satir(bool(nv or sistem_cuda), "CUDA 12 çalışma zamanı", nv[0] if nv else (sistem_cuda or 'yok → pip install "ulag[cuda]"'))

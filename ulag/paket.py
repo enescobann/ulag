@@ -39,13 +39,13 @@ def _sha_onbellekli(p, kok):
     """Tam denetim her açılışta 2,9 GB'ı okumasın (17 s): gerçek yolun boyutu ve değişme zamanı önbellektekiyle aynıysa kayıtlı özet.
     Dosya değişirse (boyut ya da mtime) yeniden hesaplanır. Önbellek okunamazsa ya da yazılamazsa her seferinde hesaplanır."""
     gp = os.path.realpath(p); st = os.stat(gp); anahtar = [st.st_size, st.st_mtime_ns]
-    try: ob = json.load(open(ONBELLEK))
+    try: ob = json.load(open(ONBELLEK, encoding="utf-8"))
     except (OSError, ValueError): ob = {}
     if ob.get(gp, [None])[:2] == anahtar: return ob[gp][2]
     h = sha256(gp); ob[gp] = anahtar + [h]
     try:
         os.makedirs(os.path.dirname(ONBELLEK), exist_ok=True)
-        with open(ONBELLEK + ".tmp", "w") as f: json.dump(ob, f)
+        with open(ONBELLEK + ".tmp", "w", encoding="utf-8") as f: json.dump(ob, f)
         os.replace(ONBELLEK + ".tmp", ONBELLEK)
     except OSError: pass
     return h

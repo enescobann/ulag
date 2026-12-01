@@ -29,6 +29,7 @@ import argparse, asyncio, collections, copy, hashlib, json, os, queue, sys, thre
 import numpy as np
 from . import events as E, turn as T
 from . import oturum as FS
+from . import sistem as SI
 from .bus import BusServer
 
 SR = 16000; MS = 16; TICK_NS = 32_000_000
@@ -41,7 +42,7 @@ WARM_TEXTS = {2: "Merhaba efendim.", 4: "Size nasıl yardımcı olayım?", 8: "B
               16: "Yarın sabah erkenden yola çıkarsak bence öğlene kadar köye varırız ve akşam yemeğine de yetişiriz herhalde."}
 
 
-def mono(): return time.monotonic_ns()
+def mono(): return SI.simdi_ns()
 
 
 def psleep(ms):
@@ -52,7 +53,7 @@ def psleep(ms):
 
 
 def jdump(obj, path):
-    with open(path, "w") as f: json.dump(obj, f, ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
+    with open(path, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
 
 
 def sys_prompt():
@@ -289,8 +290,9 @@ class MockTTS:
     (ilk sesli örnek tam lead'de; genlik 0,3), süre kelime / 2,06 s, 16 kHz. delay_chunk = {parça no: ek ms} (çalma sürekliliği sınaması).
     TTSWorker ile aynı arayüz: q'ya istek, on_chunk(req, out) TTS iş parçacığında."""
 
-    def __init__(self, on_chunk, ms=80.0, lead_ms=50.0, out_sr=SR, delay_chunk=None, wps=2.06):
+    def __init__(self, on_chunk, ms=80.0, lead_ms=50.0, out_sr=SR, delay_chunk=None, wps=2.06, ton=True):
         self.on_chunk, self.ms, self.lead_ms, self.sr, self.delay, self.wps = on_chunk, ms, lead_ms, out_sr, delay_chunk or {}, wps
+        self.ton = ton                            # S11a tam metin kipi (--tts sessiz): ton yok, sıfır ses; kelimeler 'words'te (istemci yazar)
         self.q = queue.Queue(); self.aff_after = None; self.tts = None; self.th = threading.Thread(target=self._run, name="tts", daemon=True)
 
     def start(self): self.th.start(); return self
@@ -301,10 +303,13 @@ class MockTTS:
             if req is None: break
             t_start = time.perf_counter(); d = self.ms + float(self.delay.get(req["chunk"], 0.0)); psleep(d)
             nw = len(req["text"].split()); n_lead = int(round(self.lead_ms * self.sr / 1000)); n = int(self.sr * nw / self.wps)
+            if not self.ton: n = max(n, self.sr // 100)       # sessiz kip: kelimesiz parça (ör. yalnız satır sonu) da ≥10 ms çalınır (çalma olayı gelsin)
             y = np.zeros(n_lead + n, np.int16)
-            if n: y[n_lead:] = np.round(0.3 * 32767 * np.cos(2 * np.pi * 440 * np.arange(n) / self.sr)).astype(np.int16)
+            if n and self.ton: y[n_lead:] = np.round(0.3 * 32767 * np.cos(2 * np.pi * 440 * np.arange(n) / self.sr)).astype(np.int16)
             t_done = time.perf_counter()
-            out = {"pcm": y, "sr": self.sr, "text": req["text"], "spoken": req["text"], "words": [], "n_out": int(len(y)),
+            ws = req["text"].split()                  # kelime zamanları örnek cinsinden (Piper eklentisiyle aynı): eşit paylı
+            wl = [] if self.ton or not ws else [(w, float(n_lead + n * i // len(ws)), float(n_lead + n * (i + 1) // len(ws))) for i, w in enumerate(ws)]
+            out = {"pcm": y, "sr": self.sr, "text": req["text"], "spoken": req["text"], "words": wl, "n_out": int(len(y)),
                    "audio_ms": round(1000 * len(y) / self.sr, 1), "trim_ms": {}, "ms": {"total": 1000 * (t_done - t_start)},
                    "t_req": req["t"], "t_start": t_start, "kuyruk_ms": 1000 * (t_start - req["t"]), "t_done": t_done}
             try: self.on_chunk(req, out)
@@ -325,7 +330,7 @@ class Session:
         self.srv = srv; self.name = hello["sess"]; self.dir = os.path.join(srv.out, FS.sess_name(self.name)); os.makedirs(self.dir, exist_ok=True)
         self.t_hello = hello["t"]; self.cfg = (hello.get("body") or {}).get("cfg"); self.hello = hello.get("body")
         self.log = E.JsonlWriter(os.path.join(self.dir, "events.jsonl")); self.mic = FS.MicSink(os.path.join(self.dir, "mic.wav"))
-        self.rxf = open(os.path.join(self.dir, "rx.jsonl"), "w", buffering=1); self.tkf = open(os.path.join(self.dir, "ticks.jsonl"), "w", buffering=1)
+        self.rxf = open(os.path.join(self.dir, "rx.jsonl"), "w", buffering=1, encoding="utf-8"); self.tkf = open(os.path.join(self.dir, "ticks.jsonl"), "w", buffering=1, encoding="utf-8")
         self.n_rx = 0; self.n_ticks = 0; self.tick_late = []; self.frame = None; self.closed = False; self.err = None
         self.tts_rows = []; self.n_stale_brain = 0; self.n_stale_tts = 0; self.words_while_speaking = 0; self.ear_chunks = 0; self.ear_flushes = 0
         self.n_pre = 0; self.n_pre_bosa = 0                                  # --yield_pre: bekletme sayısı, kararsız kalkan
@@ -406,8 +411,8 @@ class Server:
         self.pre_on = bool(getattr(a, "yield_pre", 0)) and self.gate is not None and self.profile == "t0"; self.pre_sys = None
         if getattr(a, "yield_pre", 0) and not self.pre_on: self.errors.append("yield_pre istendi ama etkin değil (yield_ms 0 ya da profil t0 değil)")
         self.yield_ops = set(x for x in (a.yield_ops or "").split(",") if x)
-        self.earf = open(os.path.join(self.out, "ear_rows.jsonl"), "w", buffering=1)
-        self.ttsf = open(os.path.join(self.out, "tts_rows.jsonl"), "w", buffering=1)
+        self.earf = open(os.path.join(self.out, "ear_rows.jsonl"), "w", buffering=1, encoding="utf-8")
+        self.ttsf = open(os.path.join(self.out, "tts_rows.jsonl"), "w", buffering=1, encoding="utf-8")
         self.warm_futs = collections.deque(); self.tick_late_all = []; self.hygiene = []
         self.t_hello = None; self.t_ready_ns = None       # bütünleştirme: RSS eğimi çapası (76 tanımı: ilk istemci hello'su; s2_izler bilgi)
 
@@ -679,14 +684,20 @@ class Server:
         brain_up = asyncio.Event(); E.set_session("p2-acilis"); warm = not a.no_warmup; t_all = time.perf_counter()
         if self.profile != "s0a":
             t = time.perf_counter()
+        if self.profile != "s0a" and getattr(a, "ear", "seda") == "yok":    # S11a tam metin kipi: kulak yok (mikrofon da yok)
+            self.warm["ear_load_and_warm_s"] = 0.0; self.warm["ear_warm_ms"] = None
+        elif self.profile != "s0a":
             self.ear_w = EarWorker(self.make_ear, lambda res, sid: self.loop.call_soon_threadsafe(self.on_ear, res, sid), warm, gate=self.gate,
                                    ara_ms=getattr(self.a, "ara_ms", 0) if self.profile != "s0a" else 0,
                                    restart_ms=getattr(self.a, "ear_restart_ms", 0))
             self.ear_w.start(); await self.loop.run_in_executor(None, self.ear_w.ready.wait)
             if self.ear_w.err: raise RuntimeError("kulak açılamadı:\n" + self.ear_w.err)
             self.warm["ear_load_and_warm_s"] = time.perf_counter() - t; self.warm["ear_warm_ms"] = self.ear_w.warm_ms
+        if self.profile != "s0a":
             t = time.perf_counter()
-            if a.mock:
+            if getattr(a, "tts", "") == "sessiz":                # S11a tam metin kipi: anlık, sessiz sahte seslendirici (kelimeler words'te)
+                self.tts_w = MockTTS(self._tts_cb, ms=0.0, lead_ms=0.0, out_sr=a.out_sr, wps=200.0, ton=False).start()
+            elif a.mock:
                 dl = {int(k): float(v) for k, v in (x.split(":") for x in a.mock_tts_delay.split(",") if x)} if a.mock_tts_delay else {}
                 self.tts_w = MockTTS(self._tts_cb, ms=a.mock_tts_ms, lead_ms=a.mock_tts_lead_ms, out_sr=a.out_sr, delay_chunk=dl).start()
             else:
@@ -708,7 +719,7 @@ class Server:
                     self.tts_w.tts.synth = synth
             self.warm["tts_load_s"] = time.perf_counter() - t
             # duzeltme_s2 (B8): TTS iş parçacığının (ve ORT iş parçacıklarının) maskesi kayda (76 warm['tts_thread_affinity'] gibi)
-            self.warm["tts_thread_affinity"] = getattr(self.tts_w, "aff_after", None); self.warm["p2_mask"] = sorted(os.sched_getaffinity(0))
+            self.warm["tts_thread_affinity"] = getattr(self.tts_w, "aff_after", None); self.warm["p2_mask"] = SI.cekirdekler()
             if warm:
                 ws = {}
                 for nw, txt in WARM_TEXTS.items():
@@ -718,7 +729,7 @@ class Server:
                     o = await asyncio.wait_for(fut, 60); ws[nw] = {"ms": round(o["ms"]["total"], 2)}; self.tts_w.on_chunk = cb0
                 self.warm["piper_warm"] = ws
         self.srv = await BusServer(a.sock, self.on_event, on_peer=lambda p: brain_up.set() if p == "brain" else None, on_close=self.on_close).start()
-        open(os.path.join(self.out, "p2.listening"), "w").write(str(os.getpid()))
+        open(os.path.join(self.out, "p2.listening"), "w", encoding="utf-8").write(str(os.getpid()))
         if self.profile != "s0a":
             await asyncio.wait_for(brain_up.wait(), 600)
             if warm: self.warm["bus_turn"] = await self.warm_turn()
@@ -727,7 +738,7 @@ class Server:
                 await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(self.prompt[1])})
         self.warm["total_s"] = time.perf_counter() - t_all
         tk = asyncio.create_task(self.ticker())
-        self.t_ready_ns = mono(); open(os.path.join(self.out, "p2.ready"), "w").write(str(os.getpid()))
+        self.t_ready_ns = mono(); open(os.path.join(self.out, "p2.ready"), "w", encoding="utf-8").write(str(os.getpid()))
         done_t = asyncio.create_task(self.done.wait()); gone_t = asyncio.create_task(self.brain_gone.wait())
         await asyncio.wait([done_t, gone_t], return_when=asyncio.FIRST_COMPLETED)
         self.done.set(); tk.cancel()
@@ -764,7 +775,7 @@ def main(argv=None):
     ap.add_argument("--W", type=int, default=None, help="söz alma eşiği ms (verilmezse profilin varsayılanı: t0/kayit 600, s0a 700)")
     ap.add_argument("--o_lead", type=int, default=None, help="play.o_target = a_now + o_lead (verilmezse profilin varsayılanı)")
     ap.add_argument("--mock", action="store_true"); ap.add_argument("--no_warmup", action="store_true")
-    ap.add_argument("--ear", default="seda", choices=["nemotron", "seda", "mihuai"], help="kulak; 22 Kas kullanıcı kararı: varsayılan seda (işlemcide, ulag/ear_sherpa.py), nemotron yedek")
+    ap.add_argument("--ear", default="seda", choices=["nemotron", "seda", "mihuai", "yok"], help="kulak; 22 Kas kullanıcı kararı: varsayılan seda (işlemcide, ulag/ear_sherpa.py), nemotron yedek; yok = tam metin kipi (S11a)")
     ap.add_argument("--ear_threads", type=int, default=1)
     ap.add_argument("--ear_restart_erken", type=int, default=1, help="S6: erken penceredeki duraklamada (DURAKLADI_ERKEN) da akışı tazele (1; 0 = yalnız KISIK; 23 Kas)")
     ap.add_argument("--ear_restart_ms", type=int, default=600, help="S6: KISIK'a girişte işlemci kulağının akışını bölüt başından bu kadar ms önceden yeniden kur (0 = kapalı; 23 Kas)")
@@ -780,7 +791,7 @@ def main(argv=None):
     s1k = os.environ.get("ULAG_S1_KIPI") == "1"
     ap.add_argument("--yield_ms", type=float, default=0.0 if s1k else 30.0); ap.add_argument("--yield_ops", default="fork_decode")
     ap.add_argument("--piper_shrink", type=int, default=0 if s1k else 1, choices=[0, 1]); ap.add_argument("--out_sr", type=int, default=SR)
-    ap.add_argument("--tts", default="eklenti", choices=["ic", "eklenti"], help="S10b: eklenti = Piper ayrı süreçte (ulag_piper; 28 Kas varsayılan); ic = bu süreçte (eski deneyler)")
+    ap.add_argument("--tts", default="eklenti", choices=["ic", "eklenti", "sessiz"], help="S10b: eklenti = Piper ayrı süreçte (ulag_piper; 28 Kas varsayılan); ic = bu süreçte (eski deneyler)")
     ap.add_argument("--cpus", default="0-7")
     # bütünleştirme (13 Kasım): kullanıcı kararını bekleyen seçenekler, varsayılanları KAPALI (davranış değişmez)
     ap.add_argument("--head_ms_first", type=float, default=None, help="PLAN §3.4 ilk parça baş kırpma (öneri 10; verilmezse kapalı)")
@@ -792,11 +803,11 @@ def main(argv=None):
     a.ara_ms = E.ara_varsayilan(a.profile, a.ara_ms)
     a.yield_pre = E.yield_pre_varsayilan(a.profile, a.yield_pre, a.yield_ms)
     if a.cpus:
-        lo, _, hi = a.cpus.partition("-"); os.sched_setaffinity(0, set(range(int(lo), int(hi or lo) + 1)))
+        lo, _, hi = a.cpus.partition("-"); SI.cekirdek_sabitle(range(int(lo), int(hi or lo) + 1))
     srv = Server(a)
     try: asyncio.run(srv.main())
     except Exception:
-        traceback.print_exc(); open(os.path.join(a.out, "p2.failed"), "w").write(traceback.format_exc()); sys.exit(1)
+        traceback.print_exc(); open(os.path.join(a.out, "p2.failed"), "w", encoding="utf-8").write(traceback.format_exc()); sys.exit(1)
 
 
 if __name__ == "__main__":

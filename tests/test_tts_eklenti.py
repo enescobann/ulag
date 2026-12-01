@@ -39,7 +39,7 @@ def main():
         assert [(w, float(s0), float(s1)) for w, s0, s1 in x["words"]] == [(w, float(s0), float(s1)) for w, s0, s1 in y["words"]], f"{i}: kelime zamanları farklı"
         assert x["spoken"] == y["spoken"]
     print(f"test_tts_eklenti: {len(a)}/{len(a)} parça bayt bayt aynı · eklenti açılışı {t_ac:.1f} s · "
-          f"ek gecikme (sentez bitişi → sunucu) ort {np.mean(gec):.2f} ms, en çok {max(gec):.2f} ms")
+          f"ek gecikme (sentez bitişi -> sunucu) ort {np.mean(gec):.2f} ms, en çok {max(gec):.2f} ms")
 
 
 if __name__ == "__main__":

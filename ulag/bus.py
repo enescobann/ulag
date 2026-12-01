@@ -23,6 +23,7 @@ torch ve numpy içe aktarmaz.
 """
 import asyncio, collections, os, socket, stat, struct, sys, threading, time, traceback
 from . import events as E
+from . import sistem as SI
 
 HDR = struct.Struct(">I")
 MAX_FRAME = 16 << 20
@@ -75,7 +76,7 @@ class _Conn:
         self.rq = collections.deque(); self.aq = DropOldest(audio_maxlen)
         self._wake = asyncio.Event(); self._rx_gate = asyncio.Event(); self._rx_gate.set()
         self._tid = threading.get_ident(); self._tasks = []
-        self.closed = False; self.closing = False; self.reason = None; self.t_closed = None; self.last_rx_ns = time.monotonic_ns()
+        self.closed = False; self.closing = False; self.reason = None; self.t_closed = None; self.last_rx_ns = SI.simdi_ns()
         self.stats = collections.Counter(); self.gaps = E.GapTracker(); self.errors = collections.deque(maxlen=20)
         if wbuf_high is not None: writer.transport.set_write_buffer_limits(high=wbuf_high)
 
@@ -133,7 +134,7 @@ class _Conn:
             while True:
                 if not self._rx_gate.is_set(): await self._rx_gate.wait()
                 obj = await read_frame(r)
-                self.last_rx_ns = time.monotonic_ns()
+                self.last_rx_ns = SI.simdi_ns()
                 if type(obj) is dict and "bus" in obj:
                     if obj.get("bye"): self._close("bye"); return
                     continue
@@ -167,7 +168,7 @@ class _Conn:
     # ---- kapanış
     def _close(self, reason):
         if self.closed: return
-        self.closed = True; self.reason = reason; self.t_closed = time.monotonic_ns()
+        self.closed = True; self.reason = reason; self.t_closed = SI.simdi_ns()
         cur = asyncio.current_task()
         for t in self._tasks:
             if t is not cur: t.cancel()
@@ -220,6 +221,12 @@ class BusServer:
         self.peers = {}; self.gone = {}; self.stats = collections.Counter(); self._srv = None
 
     async def start(self):
+        if SI.tcp_mi(self.path):                                          # S11c: Windows (ya da ULAG_SOKET=tcp) — yerel TCP + anahtar
+            self._anahtar = SI.anahtar()                                  # açılışta sabitlenir
+            if not self._anahtar: raise BusError("TCP taşıma için ULAG_SOKET_ANAHTARI gerekli (ulag.run üretir)")
+            h, p = SI.tcp_ayir(self.path)
+            self._srv = await asyncio.start_server(self._accept, host=h, port=p, limit=self.rx_limit)
+            return self
         if os.path.exists(self.path):
             if not stat.S_ISSOCK(os.stat(self.path).st_mode): raise BusError(f"{self.path} soket değil, silinmedi")
             os.unlink(self.path)                                          # bayat soket (çökmüş sunucu)
@@ -235,6 +242,7 @@ class BusServer:
         peer = hello.get("peer") if type(hello) is dict and hello.get("bus") == 1 else None
         err = None
         if peer not in E.SRCS: err = f"geçersiz eş adı {peer!r}"
+        elif SI.tcp_mi(self.path) and not SI.anahtar_dogru(hello.get("anahtar"), self._anahtar): err = "anahtar yok ya da yanlış"
         elif peer in self.peers: err = f"'{peer}' zaten bağlı (eş başına tek bağlantı)"
         if err:
             self.stats["rejected"] += 1
@@ -272,8 +280,7 @@ class BusServer:
         if self._srv is not None:
             try: await asyncio.wait_for(self._srv.wait_closed(), timeout)
             except Exception: pass
-        try: os.unlink(self.path)
-        except FileNotFoundError: pass
+        SI.adres_birak(self.path)
 
 
 class BusClient:
@@ -291,12 +298,15 @@ class BusClient:
         t_end = time.monotonic() + wait_s
         while True:
             try:
-                r, w = await asyncio.open_unix_connection(self.path, limit=self.rx_limit); break
+                if SI.tcp_mi(self.path):
+                    h, p = SI.tcp_ayir(self.path); r, w = await asyncio.open_connection(h, p, limit=self.rx_limit)
+                else: r, w = await asyncio.open_unix_connection(self.path, limit=self.rx_limit)
+                break
             except (FileNotFoundError, ConnectionRefusedError):
                 if time.monotonic() >= t_end: raise
                 await asyncio.sleep(0.01)
         _set_sndbuf(w, self.sndbuf)
-        w.write(frame({"bus": 1, "peer": self.peer})); await w.drain()
+        w.write(frame({"bus": 1, "peer": self.peer, **({"anahtar": SI.anahtar()} if SI.tcp_mi(self.path) else {})})); await w.drain()
         ack = await asyncio.wait_for(read_frame(r), timeout)
         if type(ack) is not dict or not ack.get("ok"):
             w.close(); raise BusError(ack.get("err") if type(ack) is dict else "el sıkışma başarısız")

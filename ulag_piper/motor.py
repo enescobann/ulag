@@ -34,7 +34,7 @@ class PiperTTS:
         sp = "1" if spinning else "0"
         so.add_session_config_entry("session.intra_op.allow_spinning", sp); so.add_session_config_entry("session.inter_op.allow_spinning", sp)
         self.sess = ort.InferenceSession(model, sess_options=so, providers=["CPUExecutionProvider"])
-        self.cfg = json.load(open(model + ".json")); assert self.cfg["audio"]["sample_rate"] == SR_PIPER
+        self.cfg = json.load(open(model + ".json", encoding="utf-8")); assert self.cfg["audio"]["sample_rate"] == SR_PIPER
         self.arena_shrink = bool(arena_shrink)
         if self.arena_shrink:                                               # S2 varsayılanı (modül belgesi)
             ro = ort.RunOptions(); ro.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")

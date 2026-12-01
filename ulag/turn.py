@@ -280,6 +280,8 @@ class State:
     dt_sys: int | None = None      # defter v1 (23 Kas): dt_ch'nin sys'i (son tts_chunk{chunk 0})
     dt_ch: tuple = ()              # parça başına (örnek sayısı, ((kelime, bitiş örneği), …)) — tts_chunk.words (TTS'in orantılı zamanı)
     dt_pos: tuple | None = None    # (sys, öğe içi çalınan örnek, a) — son playback_pos.o_item
+    # ---- S11a: yazılı girdi (30 Kas; bütün söz alan profiller)
+    txt_q: tuple = ()              # bekleyen yazılı sözler (metin, …): sıra boşalınca tek kullanıcı sözü olarak beklemesiz söz alınır
 
     def to_dict(self):
         d = _jsonable(dc.asdict(self)); d["st"] = self.st.value; return d
@@ -299,7 +301,7 @@ class State:
         return None if self.a_sil is None or a_now is None else a_now - self.a_sil
 
 
-TUPLE_FIELDS = ("fl_words", "chunk_tok", "br_tail", "w_hold", "tail_ws", "cls_tail", "cls_sig", "b_words", "dt_ch", "dt_pos")
+TUPLE_FIELDS = ("fl_words", "chunk_tok", "br_tail", "w_hold", "tail_ws", "cls_tail", "cls_sig", "b_words", "dt_ch", "dt_pos", "txt_q")
 
 
 def _jsonable(x):
@@ -348,7 +350,8 @@ _S2_STATE_FIELDS = ("k_seq0", "need_open", "after_open", "turn_words", "w_hi", "
                     "cls", "cls_tail", "cls_sig", "p_son_np", "p_son_p", "c_latch", "last_w", "a_sil_g8", "w_hi_g8", "seg_a0", "last_tok_a",
                     "turn_voiced", "clarify_sys", "clarify_block",                                    # S5 (21 Kas)
                     "duck_a", "b_lo", "b_words", "bseg_a0", "bseg_end", "b_flushed", "uv_a",          # S6 (22 Kas)
-                    "dt_sys", "dt_ch", "dt_pos")                                                      # S6 defter v1 (23 Kas)
+                    "dt_sys", "dt_ch", "dt_pos",                                                     # S6 defter v1 (23 Kas)
+                    "txt_q")                                                                          # S11a yazılı girdi (30 Kas)
 POL_S2 = {k: getattr(Policy(), k) for k in _S2_POL_FIELDS}
 STATE_S2 = {k: _jsonable(getattr(State(), k)) for k in _S2_STATE_FIELDS}
 assert set(_S2_POL_FIELDS) <= {f.name for f in dc.fields(Policy)} and set(_S2_STATE_FIELDS) <= {f.name for f in dc.fields(State)}
@@ -1676,6 +1679,86 @@ def _s6_g24(s, ev):                                # * + link{down}: S3 G24 + S6
     return (dc.replace(s1, **_S6_0) if s1 is not s else s1), c
 
 
+# ---------------------------------------------------------------- S11a: yazılı girdi (30 Kas 2026; s11/S11_plan.md)
+# Kullanıcı kararı: yazı (insan ya da program: kanca, komut sonucu) canlı sesli sohbeti KESMEZ. user_text kuyruğa girer; sıra boşalınca
+# (BOŞTA, ya da kararı verilmiş bir SESSİZLİK; ses yok, açık dal / seq1 / bekleyen bağlam kırpma yok) bekleyen bütün yazılar TEK kullanıcı
+# sözü olarak, söz sonu beklemesi olmadan alınır (yazı bitmiş sözdür; W_A/B/C sese özgü). kes=true: çalan cevap kesilir (decision{yield},
+# duyulan kısım commit), sonra aynı yol. Kullanıcının sesli sözü hiçbir zaman kesilmez. Sesli kayıtların tekrarı değişmez (txt_q hep boş).
+_TXT_KONUS = (St.KONUS, St.KONUS_ERKEN, St.KISIK, St.DURAKLADI_ERKEN, St.DURAKLADI_GEC)
+_TXT_P = ".?!"
+
+
+def txt_hazir(s):
+    """Bekleyen yazı şimdi alınabilir mi (saf)."""
+    if not s.txt_q or s.vad_on or s.seq1 or s.br is not None or s.need_rebuild or s.clarify_sys is not None: return False
+    if s.playing is not None or s.prep is not None or s.ready is not None: return False
+    return s.st == St.BOSTA or (s.st == St.SESSIZLIK and s.sil_done)
+
+
+def _txt_parts(s, texts):
+    """Yazılar → (kuyruk_np, nokta, kelime sayısı): sonundaki noktalama ayrılır (.?! yoksa "."); başlık USER_OPEN / boşluk G2'deki gibi."""
+    t = " ".join(texts).strip(); k = len(t)
+    while k > 0 and not t[k - 1].isalnum(): k -= 1
+    body, p = t[:k], t[k:].strip()
+    pn = next((c for c in reversed(p) if c in _TXT_P), ".")
+    tail_np = (T0_USER_OPEN if s.need_open else ("" if s.after_open else " ")) + body
+    return tail_np, pn, len(body.split())
+
+
+def _txt_take(s, a):
+    """Bekleyen yazılarla söz al (G6t'nin aynısı; kuyruk = yazı, karar beklemesiz). BOŞTA'dan yeni kullanıcı sırası açılır."""
+    tail_np, pn, nw = _txt_parts(s, s.txt_q)
+    if s.st == St.BOSTA: s = dc.replace(s, turn=s.turn + 1, seg=0, a_sil=None, **_sil_reset())
+    k = s.sys_next; o_t = a + s.pol.o_lead
+    s1 = dc.replace(s, st=St.KONUS, sys_next=k + 1, sil_done=True, seq1=True, barge=False, txt_q=(), turn_words=s.turn_words + nw,
+                    need_open=False, after_open=False, **_REPLY0)
+    s1 = dc.replace(s1, playing=k, o_play=o_t, tail_max=None, commit_text=tail_np + pn, gen_inflight=True, gen_max=s.pol.first_tok)
+    cmds = [_cmd(s1, "decision", {"kind": "take", "why": f"metin: {nw} kelime yazılı söz (söz sonu beklemesi yok)"}, a=a, sys=k),
+            _cmd(s1, "brain_cmd", _bc("fork_decode", 1, parts=[tail_np, pn, T0_POST]), a=a, sys=k),
+            _cmd(s1, "brain_cmd", _bc("gen", 1, max_tok=s.pol.first_tok, new=True), a=a, sys=k),
+            _cmd(s1, "play", {"sys": k, "policy": s.pol.play_policy(), "o_target": o_t}, a=a, o=o_t, sys=k)]
+    return _go(s, s1, "G28m", a, cmds, {"n_words": s.turn_words + nw, "punct": True})
+
+
+def _txt_kes(s, a):
+    """kes=true ve cevap çalıyor: iptal yolu (cancel + decision{yield} + commit, heard = tamamı çalınmış parçalar)."""
+    k = s.playing; heard = s.chunk_tok[s.play_idx - 1] if 0 < s.play_idx <= len(s.chunk_tok) else 0; htxt = None
+    why = "metin: yazılı söz cevabı kesti (kes=true)"; clar = s.clarify_sys is not None and k == s.clarify_sys
+    s6 = s.pol.profile == "s6"
+    if s6:                                         # sesli araya girmeyle (G21) aynı: defter v1 duyulan konum + "…" işareti
+        v1 = _s6_heard_v1(s, a)
+        if v1 is not None: heard, htxt = v1
+    def mk(s1):
+        out = [_cmd(s1, "cancel", {"sys": k, "reason": why}, a=a, sys=k), _cmd(s1, "decision", {"kind": "yield", "why": why}, a=a, sys=k)]
+        if s.seq1 and not clar:
+            if s6: out.append(_cmd(s1, "brain_cmd", _bc("commit", 0, text=s.commit_text or "", heard=int(heard), cut=s.pol.cut_mark,
+                                                       **({"heard_txt": htxt} if htxt else {})), a=a, sys=k))
+            else: out.append(_commit_cmd(s1, s, heard, a))
+        return out
+    s1, cmds = _t0_after(s, a, "G28k", mk)
+    return dc.replace(s1, txt_q=s.txt_q), cmds
+
+
+def _user_text(s, ev):                             # * + user_text: kuyruğa; kes=true ise çalan cevap kesilir; hazırsa hemen söz
+    b = ev["body"]; t = " ".join(str(b.get("text") or "").split()); a = ev["a"]
+    if not any(ch.isalnum() for ch in t) or s.pol.profile in ("s0a", "kayit"): return s, []   # D5: yalnız noktalama içerikli söz değil
+    s1 = dc.replace(s, txt_q=s.txt_q + (t,)); cmds = []
+    if a is None: return s1, []
+    if b.get("kes") and s1.st in _TXT_KONUS and s1.playing is not None and not s1.vad_on:
+        return _txt_kes(s1, a)                     # söz sonraki tikte (BOŞTA + tick): bir adımda tek durum geçişi (Inv chain)
+    if txt_hazir(s1): return _txt_take(s1, a)
+    return s1, cmds
+
+
+def _txt_wrap(h):
+    """BOŞTA / SESSİZLİK + tick: önce asıl satır (G25, G6…); o bir şey yapmadıysa ve yazı hazırsa söz al."""
+    def f(s, ev):
+        s1, c = h(s, ev)
+        if c or s1.st != s.st or not txt_hazir(s1): return s1, c
+        return _txt_take(s1, ev["body"]["a_now"])
+    f.__name__ = f"txt[{getattr(h, '__name__', 'h')}]"; return f
+
+
 B, D, S_, K = St.BOSTA, St.DINLE, St.SESSIZLIK, St.KONUS
 HANDLERS = {
     (None, "tick"): _tick,
@@ -1729,6 +1812,9 @@ HANDLERS_S4.update({(None, "asr_chunk"): _s4_g2, (S_, "tick"): _s4_g6, (S_, "ear
 HANDLERS_S5 = dict(HANDLERS_S4)                     # S5: S4 + sınıf kuralı; her satır _s5_post defteriyle sarılır (_s5_wrap)
 HANDLERS_S5.update({(None, "asr_chunk"): _s5_g2, (None, "brain_out"): _s5_bout, (None, "tts_chunk"): _s5_tts_chunk, (D, "vad.end"): _s5_g3,
                     (S_, "ear_flush"): _s5_g4, (S_, "tick"): _s5_g6, (DE, "vad.end"): _s5_g13, (KE, "local.refuse"): _s5_refuse})
+for H_ in (HANDLERS_T0, HANDLERS_S3, HANDLERS_S4, HANDLERS_S5):   # S11a: yazılı girdi (kayit / s0a hariç)
+    H_[(None, "user_text")] = _user_text
+    for k_ in ((B, "tick"), (S_, "tick")): H_[k_] = _txt_wrap(H_[k_])
 HANDLERS_S6 = {k_: getattr(v, "inner", v) for k_, v in HANDLERS_S5.items()}   # S6: S5 (sarmalayıcısız) + KISIK / DURAKLADI-GEÇ satırları
 HANDLERS_S5 = {k_: _s5_wrap(v) for k_, v in HANDLERS_S5.items()}
 HANDLERS_S6.update({(None, "link.down"): _s6_g24, (K, "local.duck"): _s6_g15, (K, "vad"): _s6_konus_vad,
@@ -1869,6 +1955,7 @@ class Inv:
         a_now = ev["body"].get("a_now") if t == "tick" else None
         typ = [c["type"] for c in cmds]
         takes = [c for c in cmds if c["type"] == "decision" and c["body"]["kind"] == "take"]
+        txt = any(str(c["body"].get("why", "")).startswith("metin:") for c in takes)   # S11a yazılı söz: W ve SESSİZLİK şartı yok
         plays = [c for c in cmds if c["type"] == "play"]
         ops = [c["body"]["op"] for c in cmds if c["type"] == "brain_cmd"]
         tail_words = False
@@ -1926,7 +2013,17 @@ class Inv:
                     if c["body"]["chunk"] != exp: bad("tts", f"sys {k} parça {c['body']['chunk']} ≠ beklenen {exp}")
                     self.next_chunk[k] = c["body"]["chunk"] + 1
                     if c["body"].get("last"): self.closed.add(k)
-            if c["type"] == "play":
+            if c["type"] == "play" and txt:                # S11a: yazılı söz (BOŞTA / kararı verilmiş SESSİZLİK; tick ya da user_text)
+                k = c["body"]["sys"]
+                if s0.st not in (St.BOSTA, St.SESSIZLIK) or t not in ("tick", "user_text"):
+                    bad("D1", f"metin play {s0.st.value} + {t} üzerinde (yalnız BOŞTA / SESSİZLİK)")
+                if s0.vad_on: bad("D6", "metin play kullanıcı sesliyken")
+                if s0.st == St.SESSIZLIK and not s0.sil_done: bad("D6", "metin play kararı verilmemiş sessizlikte (kullanıcının sırası)")
+                if k != s0.sys_next: bad("D6", f"metin play sys={k} yeni ayrılan değil (sys_next={s0.sys_next})")
+                if not tail_words: bad("D5", "metin play'inde yazı yok")
+                self.words = 0; self.played.add(k)
+                if k >= s1.sys_next: bad("mono", "play sys ayrılmamış")
+            elif c["type"] == "play":
                 k = c["body"]["sys"]
                 if s0.st != St.SESSIZLIK or t != "tick": bad("D1", f"play {s0.st.value} + {t} üzerinde (yalnız G6: SESSİZLİK + tick)")
                 sm = s0.s_smp(a_now) if a_now is not None else None
@@ -1959,7 +2056,11 @@ class Inv:
                                                               for c in cmds)):
                 bad("T0", "play ile aynı adımda fork_decode + gen(new) yok")
             if plays and any(c["type"] == "decision" and c["body"]["kind"] == "silent" for c in cmds): bad("D5", "decision{silent} ile play aynı adımda")
-        if prof in ("s4", "s5", "s6"):
+        if txt and prof in ("s3", "s4", "s5", "s6"):     # S11a: T0 biçimi (karar anında fork_decode + gen(new) + play, KONUŞ)
+            if len(takes) != 1 or len(plays) != 1: bad("S11", f"metin: take {len(takes)} / play {len(plays)}")
+            if s1.st != St.KONUS: bad("S11", f"metin play sonrası durum {s1.st.value} (KONUŞ olmalı)")
+            if "fork_decode" not in ops: bad("S11", "metin play adımında fork_decode yok")
+        elif prof in ("s4", "s5", "s6"):
             reps = [c for c in cmds if c["type"] == "decision" and c["body"]["kind"] == "replay"]
             ncl = sum(1 for c in plays if prof in ("s5", "s6") and c["body"]["sys"] in self.clar)
             if len(takes) + len(reps) + ncl != len(plays) or len(plays) > 1:
@@ -1967,7 +2068,7 @@ class Inv:
             if plays and s1.st != St.KONUS_ERKEN: bad("S4", f"play sonrası durum {s1.st.value} (KONUŞ-ERKEN olmalı)")
             if plays and any(c["type"] == "decision" and c["body"]["kind"] == "silent" for c in cmds): bad("D5", "decision{silent} ile play aynı adımda")
             if plays and "fork_decode" in ops: bad("S4", "play adımında fork_decode")
-        if prof == "s3":
+        if prof == "s3" and not txt:
             if len(takes) != len(plays) or len(plays) > 1: bad("S3", f"take {len(takes)} / play {len(plays)} (S3: take ⇔ play, aynı adımda)")
             if plays and any(c["type"] == "decision" and c["body"]["kind"] == "silent" for c in cmds): bad("D5", "decision{silent} ile play aynı adımda")
             if plays and "fork_decode" in ops: bad("S3", "play adımında fork_decode (S3'te dal play'den önce kurulur)")

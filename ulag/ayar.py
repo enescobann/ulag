@@ -28,11 +28,17 @@ ANAHTARLAR = ("paket", "llama_dizini", "shim", "piper_ses", "sherpa_site")
 
 
 def ayar_dizini():
+    """Linux: $XDG_CONFIG_HOME/ulag (yoksa ~/.config/ulag). Windows: %APPDATA%\\ulag (S11c)."""
+    if os.name == "nt" and not os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming"), "ulag")
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "ulag")
 
 
 def veri_dizini():
-    """Kurulumun indirdiği / derlediği dosyalar ve canlı kayıtlar: $XDG_DATA_HOME/ulag (yoksa ~/.local/share/ulag)."""
+    """Kurulumun indirdiği / derlediği dosyalar ve canlı kayıtlar: $XDG_DATA_HOME/ulag (yoksa ~/.local/share/ulag).
+    Windows: %LOCALAPPDATA%\\ulag (S11c)."""
+    if os.name == "nt" and not os.environ.get("XDG_DATA_HOME"):
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"), "ulag")
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "ulag")
 
 

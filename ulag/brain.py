@@ -36,7 +36,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from . import ayar as _ayar
 # S10f (28 Kas): yollar ulag/ayar.py'den (ortam değişkeni → `ulag kur`'un ayar dosyası → geliştirme makinesinin yolu)
-LIB_PATH = _ayar.yol("shim", os.path.join(ROOT, "ulag", "libbrain_shim.so"))
+from . import sistem as _SI
+LIB_PATH = _ayar.yol("shim", os.path.join(ROOT, "ulag", _SI.kitaplik_adi("brain_shim")))   # libbrain_shim.so | brain_shim.dll (S11c)
 GGUF = _ayar.gelistirme("GGUF")                                     # paketsiz (ULAG_PAKET yok) geliştirme varsayılanı
 BACKEND_DIR = _ayar.yol("llama_dizini", "")                          # libllama.so, libggml-cuda.so / libggml-cpu-*.so (devingen arka uçlar)
 
@@ -400,7 +401,25 @@ def _preload_cuda():
             if os.path.exists(p): C.CDLL(p, mode=C.RTLD_GLOBAL); break
 
 
+def _win_dll_yollari():
+    """S11c Windows: llama.cpp DLL'leri ve CUDA çalışma zamanı (nvidia tekerleri: <nv>/cuda_runtime/bin, <nv>/cublas/bin) bağımlılık
+    aramasına eklenir. ggml arka uçları (ggml-cuda.dll) C tarafında LoadLibrary ile yüklendiği için PATH de güncellenir."""
+    dirs = [BACKEND_DIR] + [os.path.join(nv, alt, "bin") for nv in _nv_dizinleri() for alt in ("cuda_runtime", "cublas")]
+    dirs = [d for d in dirs if d and os.path.isdir(d)]
+    for d in dirs:
+        try: os.add_dll_directory(d)
+        except (OSError, AttributeError): pass
+    os.environ["PATH"] = os.pathsep.join(dirs + [os.environ.get("PATH", "")])
+
+
 def _load_lib():
+    if _SI.WINDOWS:
+        if not BACKEND_DIR or not os.path.isfile(os.path.join(BACKEND_DIR, "llama.dll")):
+            raise RuntimeError(f"llama.cpp DLL'leri bulunamadı (llama_dizini={BACKEND_DIR!r}); önce `ulag kur`")
+        if not os.path.isfile(LIB_PATH): raise RuntimeError(f"beyin ara katmanı yok: {LIB_PATH}; önce `ulag kur`")
+        _win_dll_yollari()
+        for k in ("ggml-base", "ggml", "llama"): C.CDLL(os.path.join(BACKEND_DIR, k + ".dll"))
+        return _imzalar(C.CDLL(LIB_PATH))
     if not BACKEND_DIR or not os.path.isfile(os.path.join(BACKEND_DIR, "libllama.so")):
         raise RuntimeError(f"llama.cpp kütüphaneleri bulunamadı (llama_dizini={BACKEND_DIR!r}); önce `ulag kur` "
                            "ya da ULAG_LLAMA_DIZINI=<llama.cpp b11972 dizini>")
@@ -409,7 +428,10 @@ def _load_lib():
     _preload_cuda()
     for so in ("libggml-base.so", "libggml.so", "libllama.so"):     # S10f: ara katmanın RUNPATH'ine bağlı kalmasın (aynı dosyalar)
         C.CDLL(os.path.join(BACKEND_DIR, so), mode=C.RTLD_GLOBAL)
-    lib = C.CDLL(LIB_PATH)
+    return _imzalar(C.CDLL(LIB_PATH))
+
+
+def _imzalar(lib):
     vp, i32, f32, u32 = C.c_void_p, C.c_int32, C.c_float, C.c_uint32
     P = C.POINTER
     sig = {

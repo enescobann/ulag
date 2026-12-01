@@ -1,7 +1,7 @@
 """Olay şeması v1 (MIMARI §2.3): tek kayıt defteri, katı doğrulayıcı, msgpack, JSONL; D9 gt yalıtımı (§4.13).
 
 Şema veri olarak tutulur: TYPES[tür] = Ev(yön, izinli src, zorunlu/isteğe bağlı body alanları + türleri).
-  make(tür, body, **zarf)  zarfı doldurur (t = time.monotonic_ns(), kaynak başına sayaç n), doğrular
+  make(tür, body, **zarf)  zarfı doldurur (t = SI.simdi_ns(), kaynak başına sayaç n), doğrular
   validate(ev)             hata listesi ("kod: yol: açıklama"); kodlar: notmap missing extra type value unknown_type src sem
   pack/unpack              msgpack (bin tipi: pcm bytes olarak kalır)
   JsonlWriter/read_jsonl   §8.1 kaydı: 'audio' yazılmaz (wav'a gider), başka bytes alanları {"$bytes": uzunluk} ile kısaltılır
@@ -28,6 +28,7 @@ Yorum kararları (belgede açık değil; rapora yazıldı):
 P1 modülü: torch ve numpy içe aktarmaz.
 """
 import itertools, json, math, threading, time
+from . import sistem as SI
 from collections import Counter
 import msgpack
 
@@ -261,6 +262,9 @@ TYPES = {
                                     sys=Opt(U()), a=Opt(U()), o=Opt(U())),
                 ext={"reason=unknown_sys": "S0a görev E: istemci tutmadığı sys için play alınca refuse ile cevap verir (KONUŞ canlılığı)"}),
     "xrun": Ev(C, ["client"], dict(dir=Enum("in", "out"), count=U())),
+    "user_text": Ev(C, ["client"], dict(text=Str(True)), opt=dict(kes=Opt(Bool())),
+                    ext={"user_text": "S11a (30 Kas): yazılı kullanıcı sözü (Asistan.yaz → istemci denetim soketi). Varsayılan bekler: kuyruğa girer, "
+                                      "sıra boşalınca (asistan susmuş, kullanıcı konuşmuyor) beklemesiz söz alınır. kes=true: çalan cevap kesilir"}),
     # ---- sunucudan istemciye
     "audio_out": Ev(S, ["tts", "turn"], dict(sys=U(), chunk=U(), sr=Int(1), pcm=Bytes(), words=WORDS_T(), hold=Bool()),
                     opt=dict(last=Opt(Bool())),
@@ -357,7 +361,7 @@ ENV = dict(v=Int(V, V), t=Int(0), a=Opt(Int(0)), o=Opt(Int(0)), src=Enum(*SRCS),
 ENV_KEYS = tuple(ENV) + ("body",)
 
 # §4.1: step'in girdileri ve çıktıları. 'gt' hiçbir zaman girdi değil (D9).
-TURN_INPUTS = frozenset({"vad", "tick", "asr_chunk", "ear_flush", "probe", "brain_out", "tts_chunk", "playback_pos", "local", "link"})
+TURN_INPUTS = frozenset({"vad", "tick", "asr_chunk", "ear_flush", "probe", "brain_out", "tts_chunk", "playback_pos", "local", "link", "user_text"})
 TURN_OUTPUTS = frozenset({"brain_cmd", "tts_req", "audio_out", "play", "cancel", "resume", "unduck", "backchannel",
                           "turn_state", "decision"})
 assert "gt" not in TURN_INPUTS and TURN_INPUTS <= set(TYPES) and TURN_OUTPUTS <= set(TYPES) and not (HARNESS & TURN_INPUTS)
@@ -440,8 +444,8 @@ def _norm(x):
 
 
 def make(type, body=None, *, src=None, sess=None, a=None, o=None, turn=0, seg=0, sys=None, t=None, n=None, check=True):
-    """Olay kur: t = time.monotonic_ns() (verilmezse), n = kaynak sayacı (verilmezse), src tek izinliyse kendiliğinden."""
-    t = time.monotonic_ns() if t is None else t
+    """Olay kur: t = SI.simdi_ns() (verilmezse), n = kaynak sayacı (verilmezse), src tek izinliyse kendiliğinden."""
+    t = SI.simdi_ns() if t is None else t
     e = TYPES.get(type)
     if e is None: raise SchemaError([f"unknown_type: type={type!r}"])
     if src is None:

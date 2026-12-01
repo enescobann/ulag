@@ -15,20 +15,21 @@ ve run.json'a 'asili' yazılır; dış güvence kilit.sh'nin timeout'u (süreç 
 Süre denetimi (PLAN §2.4, ≤45 dk kuralı): senaryoların ses süresi + kuyruk tahmini (senaryo başına --tail_est_s) + yükleme payı
   --max_min'i (42) aşarsa koşu başlamaz (--part ile bölünmeli).
 """
-import argparse, hashlib, json, os, subprocess, sys, threading, time
+import argparse, hashlib, json, os, signal, subprocess, sys, threading, time
 from . import events as E
 from . import ayar as _ayar
+from . import sistem as SI
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.environ.get("ULAG_PYTHON") or sys.executable          # S10f: alt süreçler aynı yorumlayıcıyla (önceden ROOT/.venv/bin/python)
 SR = 16000
 
 
-def mono(): return time.monotonic_ns()
+def mono(): return SI.simdi_ns()
 
 
 def jdump(obj, path):
-    with open(path, "w") as f: json.dump(obj, f, ensure_ascii=False, indent=1, default=lambda v: v.item() if hasattr(v, "item") else str(v))
+    with open(path, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, indent=1, default=lambda v: v.item() if hasattr(v, "item") else str(v))
 
 
 def proc_status(pid):
@@ -51,9 +52,15 @@ def _cwd(pid):
     except OSError: return ""
 
 
+def _yuk():
+    """Sistem yük ortalaması (Windows'ta yok: None)."""
+    return os.getloadavg() if hasattr(os, "getloadavg") else None
+
+
 def _cpu_ticks():
-    """{pid: utime + stime (tik)} bütün süreçler (/proc/<pid>/stat)."""
+    """{pid: utime + stime (tik)} bütün süreçler (/proc/<pid>/stat). /proc yoksa (Windows) boş."""
     out = {}
+    if not os.path.isdir("/proc"): return out
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         try:
@@ -84,7 +91,7 @@ class Sampler(threading.Thread):
                 "olcut": "GPU: nvidia-smi süreci ∉ {p1, p2, p3, run}; CPU: 3 s penceresinde >%100 ve cwd proje dışı (kilit.sh yabanci_cpu)"}
 
     def run(self):
-        f = open(self.path, "w", buffering=1); t_next = time.monotonic(); clk = os.sysconf("SC_CLK_TCK"); prev = None; k = 0
+        f = open(self.path, "w", buffering=1, encoding="utf-8"); t_next = time.monotonic(); clk = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100; prev = None; k = 0
         while not self.stop.is_set():
             row = {"t": mono()}; own = self._own(); yg = {}; yc = {}
             if self.gpu:
@@ -102,7 +109,7 @@ class Sampler(threading.Thread):
                     for c in open(f"/proc/{self.pids['p2']}/task/{self.pids['p2']}/children").read().split():
                         if b"ulag_piper" in open(f"/proc/{c}/cmdline", "rb").read(): self.pids["tts"] = int(c)
                 except OSError: pass
-            row["proc"] = {kk: proc_status(p) for kk, p in list(self.pids.items())}; row["load"] = os.getloadavg()
+            row["proc"] = {kk: proc_status(p) for kk, p in list(self.pids.items())}; row["load"] = _yuk()
             if k % self.cpu_every == 0:
                 try:
                     cur = (time.monotonic(), _cpu_ticks())
@@ -143,6 +150,11 @@ def _maske(cpus):
     return f
 
 
+def _maske_kw(cpus):
+    """Popen için: Linux'ta exec'ten önce çekirdek maskesi (preexec_fn); Windows'ta preexec_fn yok, maske uygulanmaz (S11c)."""
+    return {"preexec_fn": _maske(cpus)} if (cpus and not SI.WINDOWS) else {}
+
+
 def scn_load(spec, part=""):
     """'file:<yol>' ya da yol → (senaryo dosyası sözlüğü, seçilen senaryolar, yol, sha256)."""
     from .fakesys import scn_part
@@ -158,7 +170,7 @@ def scn_seconds(sc):
     if k.get("n") is not None: return int(k["n"]) / SR
     if (sc.get("meta") or {}).get("dur_s") is not None: return float(sc["meta"]["dur_s"])
     if k["tur"] == "pause_set_dir":
-        return json.load(open(os.path.join(k["dir"], f"pause_{k['set']}.json")))[int(k["i"])]["n"] / SR
+        return json.load(open(os.path.join(k["dir"], f"pause_{k['set']}.json"), encoding="utf-8"))[int(k["i"])]["n"] / SR
     if k["tur"] == "pause_set":
         from .filemic import item_meta
         return item_meta(k["set"], int(k["i"]))["n"] / SR
@@ -185,6 +197,10 @@ def run(a):
     if os.path.exists(os.path.join(out, "run.json")) or os.path.exists(os.path.join(out, "p2.ready")):
         raise SystemExit(f"{out} kullanılmış (run.json / p2.ready var); yeni bir etiket ver (dosya silinmez)")
     canli = a.mic.startswith("canli")                    # S0b (26 Kas): canlı mikrofon, tek oturum, P1 = ulag.client (uçbirime bağlı)
+    metin = a.mic == "metin"                             # S11a (30 Kas): tam metin kipi, tek oturum, P1 = ulag.metin_istemci; kulak yok, sessiz TTS
+    if metin: canli = True; a.ear = "yok"; a.tts = "sessiz"
+    ws = a.mic == "ws"                                   # S11b (30 Kas): OpenAI Realtime uyumlu WebSocket, P1 = ulag.ws_istemci (yalnız 127.0.0.1)
+    if ws: canli = True
     if canli:
         S, scns, scn_path, scn_sha = {"ad": "canli"}, [{"id": "canli"}], None, None
         est, audio = 0.0, float(a.canli_max_s or 0)
@@ -194,17 +210,18 @@ def run(a):
         est, audio = estimate_min(scns, a.tail_est_s)
     meta = {"argv": sys.argv, "profile": a.profile, "scn": scn_path, "scn_sha256": scn_sha, "scn_ad": S.get("ad"), "part": a.part,
             "n_sessions": len(scns), "ids": [sc["id"] for sc in scns], "audio_s": audio, "est_min": est, "mock": a.mock,
-            "t_start": time.strftime("%Y-%m-%d %H:%M:%S"), "loadavg_start": os.getloadavg(), "yabanci": os.environ.get("S1D_YABANCI_GPU"),
+            "t_start": time.strftime("%Y-%m-%d %H:%M:%S"), "loadavg_start": _yuk(), "yabanci": os.environ.get("S1D_YABANCI_GPU"),
             "env_s1_kipi": os.environ.get("ULAG_S1_KIPI")}
     try: meta["governor"] = open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read().strip()
     except OSError: pass
-    meta["ps_start"] = subprocess.run(["ps", "-eo", "pid,pcpu,rss,comm", "--sort=-pcpu"], capture_output=True, text=True).stdout.splitlines()[:12]
+    try: meta["ps_start"] = subprocess.run(["ps", "-eo", "pid,pcpu,rss,comm", "--sort=-pcpu"], capture_output=True, text=True).stdout.splitlines()[:12]
+    except OSError: meta["ps_start"] = None                       # Windows: ps yok
     if not canli and est > a.max_min:
         meta["refused"] = f"süre tahmini {est:.1f} dk > {a.max_min} dk: --part ile böl"; jdump(meta, os.path.join(out, "run.json"))
         raise SystemExit(meta["refused"])
-    sock = os.path.join(out, "bus.sock")
-    if len(os.fsencode(sock)) > 100: sock = f"/tmp/ulag_bus_{os.getpid()}.sock"     # 28 Kas: AF_UNIX yolu en çok 107 bayt (uzun --out dizini)
-    env = dict(os.environ, HF_HUB_OFFLINE="1", PYTHONUNBUFFERED="1"); env_cpu = dict(env, CUDA_VISIBLE_DEVICES="")
+    sock = SI.soket_adresi(os.path.join(out, "bus.sock"))              # S11c: Windows'ta yerel TCP + paylaşılan anahtar
+    if not SI.tcp_mi(sock) and len(os.fsencode(sock)) > 100: sock = SI.gecici_yol(f"ulag_bus_{os.getpid()}.sock")     # 28 Kas: AF_UNIX yolu en çok 107 bayt (uzun --out dizini)
+    env = SI.cocuk_ortami(dict(os.environ, HF_HUB_OFFLINE="1", PYTHONUNBUFFERED="1")); env_cpu = dict(env, CUDA_VISIBLE_DEVICES="")
     env_p2 = env_cpu if (a.mock or a.profile == "s0a") else env
     p2_args = [PY, "-m", "ulag.server", "--sock", sock, "--out", out, "--profile", a.profile, "--n_sessions", str(len(scns)),
                "--yield_ms", str(a.yield_ms), "--yield_ops", a.yield_ops, "--piper_shrink", str(a.piper_shrink), "--out_sr", str(a.out_sr)]
@@ -247,27 +264,38 @@ def run(a):
     if not aec and getattr(a, "echo", ""): aec = "speex_isinmis"           # 20 Kas kullanıcı kararı: yankı benzetiminde düzenek standardı ısıtılmış Speex
     if aec and aec != "yok": p1_args += ["--aec", aec]                       # S4: istemci yankı gidericisi ("yok" = bilerek kapalı)
     meta["secenekler"].update(echo=getattr(a, "echo", "") or None, aec=(aec if aec and aec != "yok" else None))
-    if canli:
+    if ws:
+        p1_args = [PY, "-m", "ulag.ws_istemci", "--sock", sock, "--out", out, "--profile", a.profile, "--max_s", str(a.canli_max_s),
+                   "--port", str(a.ws_port)]
+        if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]
+        meta["secenekler"].update(ws={"port": a.ws_port, "max_s": a.canli_max_s})
+    elif metin:
+        p1_args = [PY, "-m", "ulag.metin_istemci", "--sock", sock, "--out", out, "--profile", a.profile, "--max_s", str(a.canli_max_s)]
+        if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]
+        meta["secenekler"].update(metin={"max_s": a.canli_max_s})
+    elif canli:
         p1_args = [PY, "-m", "ulag.client", "--sock", sock, "--out", out, "--profile", a.profile, "--aec", a.canli_aec,
                    "--kip", a.canli_kip, "--max_s", str(a.canli_max_s), "--kayit", str(a.canli_kayit)]
         if a.canli_device: p1_args += ["--device", a.canli_device]
         if a.canli_enjekte: p1_args += ["--enjekte", os.path.abspath(a.canli_enjekte)]
         if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]                       # S10c: kütüphane denetim soketi
         meta["secenekler"].update(canli={"aec": a.canli_aec, "kip": a.canli_kip, "device": a.canli_device, "max_s": a.canli_max_s, "kayit": a.canli_kayit})
-    logs = {k: open(os.path.join(out, f"{k}.log"), "w") for k in ("p1", "p2", "p3")}
+    logs = {k: open(os.path.join(out, f"{k}.log"), "w", encoding="utf-8") for k in ("p1", "p2", "p3")}
     t0 = time.time(); procs = {}; rc = {}; pids = {}; asili = []
+    if threading.current_thread() is threading.main_thread():               # TERM (ör. ikinci Ctrl+C, Linux klavye kipi): aşağıdaki finally
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))             # çocukları da kapatsın, sahipsiz kalmasınlar (2 Ara)
     meta["maske_baslangic"] = {"p2": list(P_CPUS), "p3": list(P_CPUS), "p1": list(P1_CPUS) if a.profile != "s0a" else None}
-    p2 = subprocess.Popen(p2_args, cwd=ROOT, env=env_p2, stdout=logs["p2"], stderr=subprocess.STDOUT, preexec_fn=_maske(P_CPUS)); procs["p2"] = p2; pids["p2"] = p2.pid
+    p2 = subprocess.Popen(p2_args, cwd=ROOT, env=env_p2, stdout=logs["p2"], stderr=subprocess.STDOUT, **_maske_kw(P_CPUS)); procs["p2"] = p2; pids["p2"] = p2.pid
     sampler = Sampler(dict(pids), os.path.join(out, "sampler.jsonl"), gpu=not (a.mock or a.profile == "s0a")); sampler.start()
     try:
         _wait_file(os.path.join(out, "p2.listening"), 900, p2, out)
         if a.profile != "s0a":
-            p3 = subprocess.Popen(p3_args, cwd=ROOT, env=env_cpu if a.mock else env, stdout=logs["p3"], stderr=subprocess.STDOUT, preexec_fn=_maske(P_CPUS))
+            p3 = subprocess.Popen(p3_args, cwd=ROOT, env=env_cpu if a.mock else env, stdout=logs["p3"], stderr=subprocess.STDOUT, **_maske_kw(P_CPUS))
             procs["p3"] = p3; pids["p3"] = p3.pid; sampler.pids["p3"] = p3.pid
         _wait_file(os.path.join(out, "p2.ready"), 900, p2, out)
         meta["t_ready_s"] = time.time() - t0; time.sleep(0.5)
         p1 = subprocess.Popen(p1_args, cwd=ROOT, env=env_cpu, stdout=None if canli else logs["p1"], stderr=logs["p1"] if canli else subprocess.STDOUT,
-                              preexec_fn=_maske(P1_CPUS) if a.profile != "s0a" else None)     # s0a: P1 eskisi gibi sabitlenmez (fakesys)
+                              **_maske_kw(P1_CPUS if a.profile != "s0a" else None))     # s0a: P1 eskisi gibi sabitlenmez (fakesys)
         procs["p1"] = p1; pids["p1"] = p1.pid; sampler.pids["p1"] = p1.pid
         lim = (a.canli_max_s + 120 if a.canli_max_s else None) if canli else audio + len(scns) * 20 + 120
         for k, tmo in (("p1", lim), ("p2", 180), ("p3", 120)):
@@ -284,13 +312,13 @@ def run(a):
                 try: p.wait(15)
                 except Exception: pass
         for f in logs.values(): f.close()
-    meta.update(rc=rc, pids=pids, wall_s=time.time() - t0, loadavg_end=os.getloadavg(), asili=sorted(set(asili)),
+    meta.update(rc=rc, pids=pids, wall_s=time.time() - t0, loadavg_end=_yuk(), asili=sorted(set(asili)),
                 yabanci_kosu_ici=sampler.yabanci_ozet())                   # IO-02 (duzeltme_s2): koşu içinde başlayan yabancı yük
     for nm in ("p2.json", "p3.json", "p1.json"):
         pth = os.path.join(out, nm)
         if os.path.exists(pth):
             try:
-                d = json.load(open(pth))
+                d = json.load(open(pth, encoding="utf-8"))
                 if nm == "p2.json": meta["p2"] = {k: d.get(k) for k in ("n_errors", "n_sessions_done", "n_stale", "s1d_opts", "prompt", "turn_impl", "warm")}
                 elif nm == "p3.json": meta["p3"] = {k: d.get(k) for k in ("n_cmd", "errors", "engine", "load_s", "warmup_ms")}
                 else: meta["p1"] = {"n": len(d.get("sessions", [])), "err": [s["sess"] for s in d.get("sessions", []) if s.get("err")]}
@@ -303,7 +331,8 @@ def run(a):
 
 def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", default="t0", choices=list(E.PROFILES)); ap.add_argument("--mic", required=True, help="file:<senaryo.json> | canli (S0b)")
+    ap.add_argument("--profile", default="t0", choices=list(E.PROFILES)); ap.add_argument("--mic", required=True, help="file:<senaryo.json> | canli (S0b) | metin (S11a: ses yok) | ws (S11b: Realtime WebSocket)")
+    ap.add_argument("--ws_port", type=int, default=8790, help="S11b: WebSocket kapısı (yalnız 127.0.0.1)")
     ap.add_argument("--canli_aec", default="livekit", choices=["livekit", "livekit_ns", "speex", "webrtc", "yok"])
     ap.add_argument("--canli_kip", default="ac", choices=["ac", "kapali", "bas"]); ap.add_argument("--canli_device", default="")
     ap.add_argument("--canli_max_s", type=float, default=0.0, help="canlı oturumun en uzun süresi (0 = q'ya basılana dek)")
@@ -327,7 +356,7 @@ def build_parser():
     ap.add_argument("--ara_ms", type=int, default=None, help="S3b: sessizliğin bu ms'sinde ara flush (0 = kapalı). Verilmezse s3 / s4 → 128, öteki profiller → 0")
     ap.add_argument("--p3_lazy", type=int, default=0, choices=[0, 1], help="G3 kararı: P3 gen'in son token'ını decode etmeden yayımlar")
     ap.add_argument("--piper_shrink", type=int, default=0 if s1k else 1, choices=[0, 1]); ap.add_argument("--out_sr", type=int, default=16000)
-    ap.add_argument("--tts", default="eklenti", choices=["ic", "eklenti"], help="S10b: Piper ayrı süreç (eklenti, 28 Kas varsayılan) ya da süreç içi (ic)")
+    ap.add_argument("--tts", default="eklenti", choices=["ic", "eklenti", "sessiz"], help="S10b: Piper ayrı süreç (eklenti, 28 Kas varsayılan) ya da süreç içi (ic)")
     ap.add_argument("--max_min", type=float, default=42.0); ap.add_argument("--tail_est_s", type=float, default=4.0)
     ap.add_argument("--gap_s", type=float, default=1.0)
     ap.add_argument("--mock_ear_ms", type=float, default=20.0); ap.add_argument("--mock_tts_ms", type=float, default=80.0)

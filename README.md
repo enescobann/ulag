@@ -13,7 +13,7 @@ yönetmektir:
 - **Kulaklıksız çalışır.** Yankı giderici, hoparlörden çıkan asistan sesini mikrofon sinyalinden ayıklar; asistan kendi sesini
   kullanıcı konuşması sanmaz.
 
-> **Sürüm 0.1.0a0 (alfa).** Programlama arayüzü, komut satırı seçenekleri ve varsayılan ayarlar sonraki sürümlerde değişebilir.
+> **Sürüm 0.1.0a1 (alfa).** Programlama arayüzü, komut satırı seçenekleri ve varsayılan ayarlar sonraki sürümlerde değişebilir.
 
 `ulag` bir model değildir. Hazır açık modelleri (konuşma tanıma, dil modeli, konuşma sentezi, ses etkinliği algılama) bir araya
 getiren sistemdir; bu depo süreç mimarisini, konuşma sırası yönetimini ve kurulum araçlarını içerir. Kullanılan modeller üçüncü
@@ -72,10 +72,10 @@ ortanca ~1,05 saniye ölçülmüştür.
 
 | | Gerekli | Denenen |
 |---|---|---|
-| İşletim sistemi | Linux x86_64 | Ubuntu 24.04 |
+| İşletim sistemi | Linux x86_64 ya da Windows 10/11 x64 | Ubuntu 24.04; Windows 11 (Türkçe) |
 | Ekran kartı | NVIDIA, CUDA 12 uyumlu sürücü; beyin için ~3 GB boş kart belleği | RTX 4060 Laptop, 8 GB (daha küçük kartlar denenmedi) |
 | Python | 3.10 veya üstü | 3.12 |
-| Sistem paketleri | `gcc` (beyin katmanını derlemek için), `libportaudio2` | |
+| Sistem paketleri | Linux: `gcc` (beyin katmanını derlemek için), `libportaudio2`. Windows: gerekmez | |
 | Ses aygıtı | PortAudio'nun gördüğü herhangi bir mikrofon ve hoparlör | Dizüstü dahili mikrofon ve hoparlörü |
 | Disk | ~4 GB | |
 
@@ -96,6 +96,17 @@ ulag denetle
   gerekmez.
 - `ulag-piper`: ses eklentisi (GPL-3.0, ayrı paket). Kurulu değilse asistan açılmaz ve nedenini bildirir.
 
+Windows'ta (PowerShell; C derleyicisi gerekmez, beyin katmanı paketle önceden derlenmiş gelir):
+
+```powershell
+py -3.12 -m venv .venv; .venv\Scripts\activate
+pip install "ulag[cuda]" ulag-piper
+ulag kur
+ulag denetle
+```
+
+Windows 11'de `pip install` ~740 MB indirdi (en büyükleri cuBLAS 553 MB ve onun bağımlılığı NVRTC 76 MB).
+
 ### `ulag kur`
 
 Kurulum aracı, indirme gereken her adımda önce boyutu gösterir ve onay ister (`--evet` ile sormadan devam eder). İndirilen her
@@ -104,12 +115,12 @@ dosya SHA-256 sağlama toplamıyla doğrulanır.
 | Adım | İşlem | Boyut | Yerel kaynak seçeneği |
 |---|---|---|---|
 | 1 | llama.cpp b11972 CUDA kütüphanelerini GitHub sürüm arşivinden indirir | kurulumda gösterilir; açıldıktan sonra ~190 MB | `--llama-kaynak DİZİN\|ARŞİV` |
-| 2 | llama.cpp ile dil modeli arasındaki küçük C katmanını `gcc` ile derler | | |
+| 2 | llama.cpp ile dil modeli arasındaki küçük C katmanını `gcc` ile derler (Windows'ta paketle gelen DLL sağlama toplamıyla denetlenip kopyalanır) | | |
 | 3 | Model paketini (dil modeli, konuşma tanıma, VAD, `manifest.json`) model bankasından indirir | 2,89 GB | `--paket DİZİN` |
 | 4 | Piper sesini (`tr_TR-dfki-medium`) indirir | 63 MB | `--piper-ses DOSYA` |
 
-Dosyalar `~/.local/share/ulag/` altına yerleştirilir ve yollar `~/.config/ulag/ayar.json` dosyasına yazılır. `ulag denetle`
-kurulumun her parçasını denetler; her satır ✓ olmalıdır.
+Dosyalar `~/.local/share/ulag/` (Windows: `%LOCALAPPDATA%\ulag`) altına yerleştirilir ve yollar `~/.config/ulag/ayar.json`
+(Windows: `%APPDATA%\ulag\ayar.json`) dosyasına yazılır. `ulag denetle` kurulumun her parçasını denetler; her satır ✓ olmalıdır.
 
 ## Kullanım
 
@@ -123,6 +134,8 @@ ulag cihazlar               # ses aygıtlarını listeler
 ulag --cihaz 3              # aygıtı numarayla ya da adın bir parçasıyla seçer (--cihaz "USB")
 ulag --kayit 1              # olaylara ek olarak mikrofon ve hoparlör seslerini de kaydeder
 ulag --aec yok              # yankı gidericiyi kapatır (kulaklıkla kullanım)
+ulag --metin                # tam metin kipi: ses açılmaz, uçbirimde yazışılır
+ulag sunucu                 # OpenAI Realtime uyumlu WebSocket sunucusu (aşağıda)
 ulag denetle [DİZİN]        # kurulumu ya da yalnız bir model paketini denetler
 ```
 
@@ -132,7 +145,9 @@ Sistem açıldığında "hazır" yazar. Uçbirimde kullanılan tuşlar:
 |---|---|
 | `b` (basılı tutulur) | Bas-konuş: basılıyken dinler, bırakılınca dinleme kapanır |
 | boşluk | Sürekli dinlemeyi açar / kapatır |
+| `t` | Yazıyla söz: satır yazılır, Enter gönderir, Esc vazgeçer |
 | `q` | Çıkış; bütün süreçler sırayla kapatılır |
+| Ctrl+C | `q` ile aynı sıralı kapanış (`ulag --metin` ve `ulag sunucu` için de geçerli). İkinci Ctrl+C süreçleri beklemeden kapatır |
 
 ### Oturum kayıtları
 
@@ -159,12 +174,24 @@ with Asistan(kip="ac") as a:                       # model paketi `ulag kur` aya
 
 `Asistan` sistemi ayrı bir alt süreç olarak başlatır.
 
+Tam metin kipinde (`ses=False`) mikrofon, hoparlör, konuşma tanıma ve ses sentezi açılmaz; sistem birkaç saniyede hazır olur ve cevaplar
+dil modelinin üretim hızında gelir. Sıra yönetimi ve sohbet geçmişi sesli kiptekiyle aynıdır:
+
+```python
+from ulag.asistan import Asistan
+
+with Asistan(ses=False) as a:
+    print(a.sor("Merhaba! Yarın için kısa bir yapılacaklar listesi önerir misin?"))
+```
+
 | Yöntem | İşlev |
 |---|---|
-| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir |
+| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None, ses=True)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir. `ses=False`: tam metin kipi |
 | `baslat()`, `durdur()` | Süreçleri başlatır / temiz biçimde kapatır. Nesne bağlam yöneticisi (`with`) olarak da kullanılabilir |
 | `dinleme("ac" \| "kapat")` | Dinlemeyi açar ya da kapatır |
 | `bas()`, `birak()` | Bas-konuş |
+| `sor(metin, zaman_asimi=120)` | Yazılı söz verir ve cevabın metnini döndürür (sesli kipte asistanın gerçekten söylediği kısım) |
+| `yaz(metin, kes=False)` | Yazılı söz. Asistan ya da kullanıcı konuşuyorsa bekler, sıra boşalınca söz sonu beklemesi olmadan cevaplanır. `kes=True` asistanın o anki cevabını keser |
 | `olaylar(tur=None, takip=True)` | `events.jsonl` satırlarını sözlük olarak verir; `takip=True` iken sistem çalıştıkça yenilerini bekler |
 | `mesajlar()` | Sohbet geçmişi (`role`, `content`) |
 | `calisiyor()`, `bekle()` | Sistemin çalışıp çalışmadığı; çıkışı bekleyip çıkış kodunu döndürür |
@@ -181,16 +208,41 @@ değişebilir.
  {"role": "assistant", "content": "Menemen güzel olur, yanına…"}]
 ```
 
+### WebSocket sunucusu (OpenAI Realtime uyumlu)
+
+Başka uygulamalar (tarayıcı sayfası, masaüstü programı, başka bir dilde yazılmış istemci) sisteme OpenAI Realtime API'nin olay biçimiyle
+bağlanabilir. Ses istemciden gelir ve istemciye gider; konuşma tanıma, sıra yönetimi ve ses sentezi bu makinede çalışır.
+
+```bash
+pip install "ulag[sunucu]"     # websockets (BSD-3, ~0,2 MB)
+ulag sunucu                         # ws://127.0.0.1:8790/v1/realtime  (--port ile değiştirilebilir; Ctrl+C kapatır)
+```
+
+- **Erişim:** Sunucu yalnız bu makineden gelen bağlantıları kabul eder. İlk açılışta bir erişim anahtarı üretilir ve
+  `~/.config/ulag/sunucu_anahtari` dosyasına yalnız sahibinin okuyabileceği izinle yazılır. İstemci anahtarı `Authorization: Bearer <anahtar>`
+  başlığıyla ya da tarayıcıda `openai-insecure-api-key.<anahtar>` alt protokolüyle verir. `Origin` başlığı gönderen bağlantılar yalnız
+  `localhost` / `127.0.0.1` kaynaklıysa kabul edilir. Aynı anda tek bağlantı açılabilir.
+- **Ses biçimi:** 24 kHz, 16 bit, tek kanal PCM (`input_audio_buffer.append`, `response.output_audio.delta`). Ses gerçek zamanlı akar.
+  Yankıyı istemci gidermelidir (tarayıcıların yankı gidericisi yeterlidir).
+- **Desteklenen olaylar:** `session.update`, `input_audio_buffer.append` / `clear`, `conversation.item.create` (kullanıcının yazılı iletisi;
+  kesmeden, sıra boşalınca cevaplanır), `response.create` (yok sayılır; cevap kendiliğinden gelir), `conversation.item.truncate`.
+  Sunucudan: `session.created` / `updated`, `input_audio_buffer.speech_started` / `speech_stopped`,
+  `conversation.item.input_audio_transcription.completed`, `response.created` … `response.output_audio.delta`,
+  `response.output_audio_transcript.delta` … `response.done` (`completed` ya da araya girildiyse `cancelled`), `error`.
+- **Farklar:** Söz sonunu her zaman bu sistemin sıra yöneticisi bulur (`input_audio_buffer.commit` gerekmez). Asistan konuşurken
+  `speech_started` gönderilmez; "hı hı" gibi kısa geri bildirimler cevabı kesmez, gerçek bir araya girmede cevap `cancelled` olarak biter.
+  `response.cancel`, talimat ve ses seçimi bu sürümde desteklenmez. OpenAI'nin resmî istemci kütüphaneleriyle uyum sınanmadı.
+
 ## Yapılandırma
 
-Yollar önce ortam değişkenlerinden, sonra `$XDG_CONFIG_HOME/ulag/ayar.json` (varsayılan `~/.config/ulag/ayar.json`) dosyasından
-okunur. Ayar dosyasını `ulag kur` yazar.
+Yollar önce ortam değişkenlerinden, sonra `$XDG_CONFIG_HOME/ulag/ayar.json` (varsayılan `~/.config/ulag/ayar.json`; Windows'ta
+`%APPDATA%\ulag\ayar.json`) dosyasından okunur. Ayar dosyasını `ulag kur` yazar.
 
 | Anahtar | Ortam değişkeni | Açıklama |
 |---|---|---|
 | `paket` | `ULAG_PAKET` | Model paketi dizini |
-| `llama_dizini` | `ULAG_LLAMA_DIZINI` | llama.cpp b11972 paylaşımlı kütüphaneleri (`libllama.so`, `libggml*.so`) |
-| `shim` | `ULAG_SHIM` | Derlenmiş beyin katmanı (`libbrain_shim.so`) |
+| `llama_dizini` | `ULAG_LLAMA_DIZINI` | llama.cpp b11972 paylaşımlı kütüphaneleri (`libllama.so`, `libggml*.so`; Windows'ta `llama.dll`, `ggml*.dll`) |
+| `shim` | `ULAG_SHIM` | Derlenmiş beyin katmanı (`libbrain_shim.so`; Windows'ta `brain_shim.dll`) |
 | `piper_ses` | `ULAG_PIPER_SES` | Piper ses modeli (`.onnx`; yanında aynı adlı `.onnx.json`) |
 
 Model paketi her açılışta sağlama toplamlarıyla denetlenir; `ULAG_PAKET_DENETIM=boyut` yalnız dosya boyutlarını denetler.
@@ -207,16 +259,21 @@ Model paketi her açılışta sağlama toplamlarıyla denetlenir; `ULAG_PAKET_DE
 | `TTS eklentisi kurulu değil` | `pip install ulag-piper` |
 | `paket bozuk` ya da `sağlama toplamı tutmuyor` | Model paketi eksik ya da değiştirilmiş; `ulag kur` ile yeniden indirin |
 | `PortAudio açılamadı` | `sudo apt install libportaudio2`; aygıtı `ulag cihazlar` ile denetleyin |
+| Windows'ta ses kesik geliyor, söz yanlış anlaşılıyor | Aygıt WASAPI dışında bir sürücüyle (MME, DirectSound) açılmış olabilir; bunlar 10 ms'lik bloklarla sürekli taşar. `--cihaz` verilmezse `ulag` WASAPI'nin varsayılan aygıtlarını seçer. Aygıtı elle verirken `ulag cihazlar` çıktısının sürücü sütununda WASAPI yazan adı seçin, ör. `--cihaz "Realtek(R) Audio WASAPI"` |
 
 ## Kısıtlar
 
-- **Platform.** Yalnız Linux x86_64 ve NVIDIA ekran kartı desteklenir; Windows ve macOS bu sürümde desteklenmez.
+- **Platform.** Linux x86_64 ve Windows 10/11 x64, NVIDIA ekran kartıyla. macOS desteklenmez. Gecikme ölçümleri Linux'ta
+  yapıldı. Windows'ta kurulum, testler ve kısa bir sesli konuşma bir makinede denendi; gecikmesi ölçülmedi. Windows'ta süreçler yerel
+  TCP (yalnız 127.0.0.1, paylaşılan anahtarla) üzerinden konuşur; çekirdek sabitleme ve gerçek zamanlı iş parçacığı önceliği yoktur.
 - **Dil.** Yalnız Türkçe.
 - **Konuşma tanıma.** Kısa ve seyrek kelimelerde, özel adlarda ve gürültülü ortamda hata yapabilir. Tanıma hataları cevabın
   konusunu kaydırabilir.
 - **Cevap kalitesi.** 4 milyar parametreli, 4 bit nicemlenmiş bir dil modeli kullanılır; bilgi hataları ve tutarsız cümleler
   görülebilir. Sistemin bilgisi modelin eğitim verisiyle sınırlıdır.
-- **Girdi.** Yalnız ses; metin girdisi bu sürümde yok.
+- **Dış arayüz.** WebSocket sunucusu yalnız bu makineden erişilebilir; ağdaki başka cihazlar (telefon) bağlanamaz. OpenAI Realtime
+  protokolünün bir alt kümesi desteklenir (yukarıda).
+- **Girdi.** Ses ve yazı. Yazı beyne kullanıcı sözü olarak gider; programdan gelen sonuçlar (araç sonucu) için ayrı bir rol henüz yok.
 - **Araç çağırma.** Asistan yalnız konuşur; komut yürütme ve dış araç kullanımı yok.
 - **Yankı giderme.** Dizüstü bilgisayarın dahili hoparlörü ve mikrofonuyla denenmiştir. Farklı aygıtlarda ve yüksek kazançta
   başarım değişebilir.
@@ -243,7 +300,7 @@ Model lisanslarının ayrıntısı model bankasında ve model paketindeki `manif
 ```bash
 git clone https://github.com/enescobann/ulag && cd ulag
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[cuda]" -e ./ulag_piper
+pip install -e ".[cuda]" -e ./ulag_piper setuptools     # setuptools: test_ayrim tekerleği yalıtımsız kurar
 ulag kur && ulag denetle
 ```
 
@@ -252,7 +309,7 @@ ulag kur && ulag denetle
 | `ulag/asistan.py`, `ulag/__main__.py` | Python arayüzü (`Asistan`) ve `ulag` komutu |
 | `ulag/kur.py`, `ulag/ayar.py`, `ulag/paket.py` | Kurulum ve denetim, yol ayarları, model paketi yükleyicisi |
 | `ulag/run.py` | Süreç yöneticisi |
-| `ulag/client.py`, `ulag/cihaz.py`, `ulag/ses.py`, `ulag/aec.py`, `ulag/vad_ort.py` | İstemci: ses giriş/çıkışı, yankı giderme, ses etkinliği algılama |
+| `ulag/client.py`, `ulag/cihaz.py`, `ulag/ses.py`, `ulag/aec.py`, `ulag/vad_ort.py`, `ulag/metin_istemci.py`, `ulag/ws_istemci.py` | İstemci: ses giriş/çıkışı, yankı giderme, ses etkinliği algılama; tam metin kipinin sessiz istemcisi; WebSocket sunucusu |
 | `ulag/server.py`, `ulag/oturum.py`, `ulag/turn.py`, `ulag/ear_sherpa.py`, `ulag/tts.py`, `ulag/norm.py`, `ulag/tts_eklenti.py` | Sunucu: konuşma tanıma, sıra yönetimi, sentez için metin hazırlama |
 | `ulag/brain.py`, `ulag/brain_p3.py`, `ulag/brain_shim.c` | Beyin: llama.cpp bağlantısı |
 | `ulag/events.py`, `ulag/bus.py`, `ulag/mesajlar.py` | Olay şeması, süreçler arası taşıma, sohbet geçmişi |
@@ -261,8 +318,12 @@ ulag kur && ulag denetle
 Testler pytest gerektirmez:
 
 ```bash
-python tests/test_ayrim.py         # içe aktarma, ayar katmanı, paket içeriği (GPU ve model gerekmez)
+python tests/test_ayrim.py         # içe aktarma, ayar katmanı, paket içeriği (GPU ve model gerekmez; venv'de setuptools)
+python tests/test_sistem.py        # işletim sistemi katmanı: TCP taşıma ve anahtar, aygıt seçimi (GPU ve model gerekmez)
 python tests/test_kontrol.py       # istemci denetim soketi ve dinleme kapısı
+python tests/test_metin.py         # yazılı sözün sıra yöneticisindeki kuralları (GPU ve model gerekmez)
+python tests/test_metin_kipi.py    # tam metin kipi uçtan uca (kurulum ve GPU gerekir)
+python tests/test_ws.py            # WebSocket sunucusu uçtan uca (kurulum, GPU ve [sunucu] eki gerekir)
 python tests/test_paket.py         # model paketi yükleyicisi (kurulu model paketi gerekir)
 python tests/test_mesajlar.py      # sohbet geçmişi (kurulu model paketi gerekir)
 python tests/test_tts_eklenti.py   # ses eklentisinin süreç içi sentezle aynı sesi ürettiği (eklenti ve Piper sesi gerekir)

@@ -59,7 +59,16 @@ static void bs_log_cb(enum ggml_log_level level, const char *text, void *ud) {
     if (g_verbose && (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN || g_verbose > 1)) fputs(text, stderr);
 }
 
+#ifdef _WIN32                                       /* S11c: Windows'ta clock_gettime yerine QueryPerformanceCounter */
+#include <windows.h>
+static int64_t now_ns(void) {
+    static LARGE_INTEGER f; LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c); return (int64_t) ((double) c.QuadPart * 1e9 / (double) f.QuadPart);
+}
+#else
 static int64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t) t.tv_sec * 1000000000LL + t.tv_nsec; }
+#endif
 
 size_t bs_log_get(char *buf, size_t len) {
     if (!g_log) { if (len) buf[0] = 0; return 0; }

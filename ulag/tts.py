@@ -290,6 +290,7 @@ def chunk_text(text, **kw):
 def thread_affinities():
     """{tid: (ad, Cpus_allowed_list)} bu süreçteki bütün iş parçacıkları (/proc/self/task)."""
     r = {}
+    if not os.path.isdir("/proc/self/task"): return r                 # Windows (S11c): kayıt yok
     for t in os.listdir("/proc/self/task"):
         try:
             st = open(f"/proc/self/task/{t}/status").read()
@@ -362,7 +363,7 @@ class TTSWorker:
     def _run(self):
         try:
             self.tid = threading.get_native_id()
-            if self.cpus: os.sched_setaffinity(0, set(self.cpus))             # yalnız bu iş parçacığı (Linux: 0 = çağıran tid)
+            if self.cpus and hasattr(os, "sched_setaffinity"): os.sched_setaffinity(0, set(self.cpus))   # yalnız bu iş parçacığı (Linux: 0 = çağıran tid)
             from ulag_piper.motor import PiperTTS                         # GPL eklenti (süreç içi deney kipi)
             self.tts = PiperTTS(**self.kw)
             if self.warm: self.tts.warmup()

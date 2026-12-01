@@ -22,14 +22,14 @@ S2 eklemeleri (13 Kasım 2026, hat ajanı; PLAN S2 §2.0 b, §2.1, §1.4 K2b):
       (olay damgası kayar, yan dosyanın t1 / t_out'u gerçek kalır).
 """
 import argparse, asyncio, json, os, queue, sys, threading, time
-from . import events as E
+from . import events as E, sistem as SI
 from .bus import BusClient
 
 MOCK_TOKS = [" Bu", " bir", " deneme", " cevabıdır", ".", " Sahte", " beyin", " kısa", " konuşur", ",", " sonra", " susar", "."]
 MOCK_EOG = len(MOCK_TOKS)
 
 
-def mono(): return time.monotonic_ns()
+def mono(): return SI.simdi_ns()
 
 
 class MockBrain:
@@ -135,7 +135,7 @@ def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_
     q = queue.Queue(); stats = {"n_cmd": 0, "errors": [], "warmup_ms": wu, "load_s": load_s, "engine": getattr(brain, "engine", "?"),
                                 "cfg": getattr(brain, "cfg", {}), "pid": os.getpid(), "mock": mock, "inject_out_ms": inject_out_ms,
                                 "rows": rows_path, "lazy_last": bool(lazy_last)}
-    rf = open(rows_path, "w", buffering=1) if rows_path else None
+    rf = open(rows_path, "w", buffering=1, encoding="utf-8") if rows_path else None
     mq = None
     if mesaj_yol and hasattr(brain, "mesajlar"):          # S10e: commit / rebuild sonrası geçmişin anlık görüntüsü (arka iş parçacığında;
         from . import mesajlar as MS                       # komut döngüsünü bekletmez; token kopyası komut iş parçacığında alınır)
@@ -220,7 +220,7 @@ def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_
     try: brain.close()
     except Exception: pass
     if stats_path:
-        with open(stats_path, "w") as f: json.dump(stats, f, ensure_ascii=False, default=str)
+        with open(stats_path, "w", encoding="utf-8") as f: json.dump(stats, f, ensure_ascii=False, default=str)
     return stats
 
 
@@ -235,7 +235,8 @@ if __name__ == "__main__":
     ap.add_argument("--mesajlar", default=None, help="S10e: sohbet geçmişi (OpenAI tarzı mesaj listesi) anlık görüntüsü, JSON")
     a = ap.parse_args()
     if a.cpus:
-        lo, _, hi = a.cpus.partition("-"); os.sched_setaffinity(0, set(range(int(lo), int(hi or lo) + 1)))
+        lo, _, hi = a.cpus.partition("-")
+        from . import sistem as SI; SI.cekirdek_sabitle(range(int(lo), int(hi or lo) + 1))
     st = run(a.sock, warmup=not a.no_warmup, rows_path=a.rows, mock=a.mock, stats_path=a.stats, inject_out_ms=a.inject_out_ms, lazy_last=bool(a.lazy_last), mesaj_yol=a.mesajlar,
              mock_kw=dict(cmd_ms=a.mock_cmd_ms, fork_ms=a.mock_fork_ms, tok_ms=a.mock_tok_ms, smp_ms=a.mock_smp_ms))
     print("P3 bitti", json.dumps({k: v for k, v in st.items() if k != "cfg"}, ensure_ascii=False, default=str), flush=True)

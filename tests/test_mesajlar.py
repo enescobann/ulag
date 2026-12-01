@@ -2,6 +2,8 @@
 (LlamaBrain vocab_only: yalnız sözlük, GPU gerekmez) token → metin → mesaj gidiş-dönüşü.  .venv/bin/python tests/test_mesajlar.py"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ulag import ayar as _ayar
+if not os.environ.get("ULAG_PAKET") and _ayar.yol("paket"): os.environ["ULAG_PAKET"] = _ayar.yol("paket")   # `ulag kur` paketi (Windows T4)
 from ulag import brain as B, mesajlar as M
 
 

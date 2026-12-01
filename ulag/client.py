@@ -13,18 +13,20 @@ Dinlemeyi başlatma (KARARLAR 26 Kas: "aç-kapa ve bas konuş"; uyandırma sözc
           kesilince bırakılmış sayılır: ilk basışta 650 ms (yineleme gecikmesini örter), sonra her yinelemede 150 ms açık kalır.
           Bedel: kısa bir dokunuş ~650 ms açık tutar. Bırakış sıra yöneticisine ayrı bir "söz bitti" bilgisi olarak gitmez;
           söz sonu bugünkü gibi VAD ve kurallarla (A/B/C) bulunur [MVP sonrası: bırakışı A sınıfı ipucu yapmak].
+  t       yazı yaz (S11a): satır yazılır, Enter gönderir, Esc vazgeçer. Yazı canlı sohbeti kesmez: sıra boşalınca söz alınır.
   q       çık
   Uçbirim yoksa (stdin tty değil) klavye kapalı, kip --kip'teki gibi kalır.
-Denetim soketi (S10c; --kontrol YOL, kütüphane ulag.asistan kullanır): Unix soketine satır satır komut: ac | kapat | bas | birak | dur.
+Denetim soketi (S10c; --kontrol YOL, kütüphane ulag.asistan kullanır): Unix soketine satır satır komut: ac | kapat | bas | birak | dur |
+  yaz {"text": "...", "kes": false} (S11a: yazılı söz; istemci user_text olayını o anki ses saatiyle sunucuya yollar).
   bas / birak gerçek bas-konuştur (bırakış bildirilir; klavyedeki yineleme tahmini gerekmez). Her komuta "tamam <kip>\n" döner.
 Çıktı: DIR/<oturum>/client.json (cfg, cihaz, gecikme ve taşma sayıları, oynatma kaydı, kip değişimleri) ve --kayit 1 ise mic_ham.wav,
   mic.wav, out.wav (kullanıcı sesi: git dışında; CLAUDE.md §5).
 P1 modülü: torch içe aktarmaz.
 """
-import subprocess, argparse, asyncio, json, os, select, sys, termios, threading, time, tty
+import subprocess, argparse, asyncio, json, os, sys, threading, time      # termios / select / msvcrt: _Tuslar içinde (S11c)
 from collections import Counter
 import numpy as np
-from . import events as E
+from . import events as E, sistem as SI
 from .bus import BusClient
 from .ses import SR, Player, ClientDSP
 from .cihaz import LiveMic
@@ -45,7 +47,7 @@ class Kapi:
         return False
 
     def _not(self, ne):
-        self.log.append([time.monotonic_ns(), ne])
+        self.log.append([SI.simdi_ns(), ne])
 
     def kayit(self, t0_ns):
         """client.json kip_log: [s, olay], s = ses örnek saatine göre (t0_ns = ilk mikrofon örneğinin monotonic anı). 28 Kas düzeltmesi:
@@ -73,51 +75,118 @@ class Kapi:
         return None
 
 
-def klavye(kapi, bitti, yaz):
-    """stdin'i ham kipte okur (ayrı iş parçacığı). 'q' ya da Ctrl-C → bitti."""
-    if not sys.stdin.isatty(): return
-    fd = sys.stdin.fileno(); eski = termios.tcgetattr(fd)
+class _Tuslar:
+    """Uçbirimden tek tuş okuma (S11c): Linux'ta termios cbreak + select, Windows'ta msvcrt. oku() en çok 50 ms bekler, karakter ya da
+    None döner. Linux'ta baytlar artımlı UTF-8 çözücüden geçer (30 Kas düzeltmesi: tek bayt okuyup çözmek ş/ğ/ü gibi harfleri düşürüyordu)."""
+
+    def __init__(self):
+        self.win = os.name == "nt"
+        if self.win:
+            import msvcrt; self.m = msvcrt
+        else:
+            import codecs, termios, tty
+            self.fd = sys.stdin.fileno(); self.termios = termios; self.eski = termios.tcgetattr(self.fd); tty.setcbreak(self.fd)
+            self.dec = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+
+    def oku(self):
+        if self.win:
+            t = time.monotonic() + 0.05
+            while time.monotonic() < t:
+                if self.m.kbhit():
+                    ch = self.m.getwch()
+                    if ch in ("\x00", "\xe0"): self.m.getwch(); return None          # ok / işlev tuşları
+                    return ch
+                time.sleep(0.005)
+            return None
+        import select
+        while True:
+            r, _, _ = select.select([self.fd], [], [], 0.05)
+            if not r: return None
+            ch = self.dec.decode(os.read(self.fd, 1))
+            if ch: return ch                                                    # çok baytlı harf tamamlanana dek oku
+
+    def birak(self):
+        if not self.win: self.termios.tcsetattr(self.fd, self.termios.TCSADRAIN, self.eski)
+
+
+def klavye(kapi, bitti, yaz, metin=None):
+    """stdin'i ham kipte okur (ayrı iş parçacığı). 'q' ya da Ctrl-C → bitti. 't' → yazı satırı (S11a; metin(yazı, kes) gönderir)."""
+    if not SI.uc_mu(): return
+    tus = _Tuslar(); satir = None                                               # satir: None = tuş kipi; str = yazı kipi
     try:
-        tty.setcbreak(fd)
         while not bitti.is_set():
-            r, _, _ = select.select([fd], [], [], 0.05)
+            if satir is not None:
+                ch = tus.oku()
+                if ch is None: continue
+                if ch in ("\r", "\n"):
+                    sys.stdout.write("\n"); sys.stdout.flush()
+                    if satir.strip() and metin is not None: yaz(f"yazı → {metin(satir.strip(), False)}")
+                    satir = None
+                elif ch == "\x1b": sys.stdout.write("  (vazgeçildi)\n"); sys.stdout.flush(); satir = None
+                elif ch == "\x03": bitti.set(); break
+                elif ch in ("\x7f", "\b"):
+                    if satir: satir = satir[:-1]; sys.stdout.write("\b \b"); sys.stdout.flush()
+                elif ch.isprintable(): satir += ch; sys.stdout.write(ch); sys.stdout.flush()
+                continue
+            ch = tus.oku()
             if kapi.kip == "bas" and kapi.bas_basladi is not None and time.monotonic() >= kapi.bas_until:
                 kapi.bas_basladi = None; kapi._not("bas_birakti"); yaz("bas-konuş: bırakıldı (dinleme kapalı)")
-            if not r: continue
-            ch = os.read(fd, 1).decode(errors="ignore")
+            if ch is None: continue
             if ch in ("q", "Q", "\x03"): bitti.set(); break
+            if ch in ("t", "T") and metin is not None:
+                satir = ""; sys.stdout.write(f"\r[{time.strftime('%H:%M:%S')}] yaz (Enter gönderir, Esc vazgeçer): "); sys.stdout.flush(); continue
             m = kapi.tus(ch)
             if ch in ("b", "B"): kapi.bas_basladi = kapi.bas_basladi or time.monotonic()
             if m: yaz(m)
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, eski)
+        tus.birak()
 
 
-def kontrol_sunucu(yol, kapi, bitti, yaz):
-    """S10c: denetim soketi (ayrı iş parçacığı). Satır başına bir komut; 'dur' → bitti. Bağlantılar sırayla kabul edilir."""
+def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None):
+    """S10c: denetim soketi (ayrı iş parçacığı). Satır başına bir komut; 'dur' → bitti. Bağlantılar sırayla kabul edilir.
+    S11a: 'yaz {json}' → metin(text, kes) (yazılı söz)."""
     import socket
-    if os.path.exists(yol): os.unlink(yol)
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(yol); s.listen(4); s.settimeout(0.2)
+    s = SI.dinle(yol); s.settimeout(0.2); beklenen = SI.anahtar()           # anahtar açılışta sabitlenir
+
+    def baglanti(c):
+        """Tek bağlantı. Dönünce bağlantı kapanır. Yanlış anahtar → hemen kapanır (S11c Windows sınaması Ö3)."""
+        c.settimeout(0.2); buf = b""; yetkili = not SI.tcp_mi(yol)          # S11c: TCP'de ilk satır "anahtar <a>"
+        while not bitti.is_set():
+            try: b = c.recv(256)
+            except socket.timeout: continue
+            if not b: return
+            buf += b
+            if len(buf) > 65536: return                                     # satırsız sel: bağlantıyı kapat
+            while b"\n" in buf:
+                ln, buf = buf.split(b"\n", 1); k = ln.decode(errors="ignore").strip()
+                if not yetkili:
+                    if k.startswith("anahtar ") and SI.anahtar_dogru(k[8:].strip(), beklenen): yetkili = True; c.sendall(b"tamam anahtar\n"); continue
+                    c.sendall(b"hata anahtar\n"); return
+                if k == "dur": bitti.set(); c.sendall(b"tamam dur\n"); return
+                if k.startswith("yaz ") or k == "yaz":
+                    try:
+                        y = json.loads(k[4:]); t = str(y.get("text") or "").strip()
+                        if not t or metin is None: raise ValueError("boş yazı" if metin is not None else "yazı desteklenmiyor")
+                        c.sendall(f"tamam {metin(t, bool(y.get('kes')))}\n".encode())
+                    except (ValueError, AttributeError, TypeError) as e:
+                        c.sendall(f"hata yaz: {e}\n".encode())
+                    continue
+                r = kapi.komut(k)
+                c.sendall((f"tamam {r}" if r else f"hata bilinmeyen komut: {k}").encode() + b"\n")
+                if r: yaz(f"denetim: {k} → {r}")
+
     try:
         while not bitti.is_set():
             try: c, _ = s.accept()
             except socket.timeout: continue
+            except OSError:
+                if bitti.is_set(): break
+                time.sleep(0.05); continue
             with c:
-                c.settimeout(0.2); buf = b""
-                while not bitti.is_set():
-                    try: b = c.recv(256)
-                    except socket.timeout: continue
-                    if not b: break
-                    buf += b
-                    while b"\n" in buf:
-                        ln, buf = buf.split(b"\n", 1); k = ln.decode(errors="ignore").strip()
-                        if k == "dur": bitti.set(); c.sendall(b"tamam dur\n"); break
-                        r = kapi.komut(k)
-                        c.sendall((f"tamam {r}" if r else f"hata bilinmeyen komut: {k}").encode() + b"\n")
-                        if r: yaz(f"denetim: {k} → {r}")
+                try: baglanti(c)
+                except OSError: pass                    # karşı taraf sert kapattı (Windows: WinError 10053/10054); dinleme sürer
     finally:
-        s.close()
-        if os.path.exists(yol): os.unlink(yol)
+        s.close(); SI.adres_birak(yol)
 
 
 async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="ac", max_s=0.0, kayit=True, sess=None, pad_ms=30, enjekte=None, kontrol=None):
@@ -139,7 +208,7 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
         sys.stdout.write(f"\r[{time.strftime('%H:%M:%S')}] {m}\n"); sys.stdout.flush()
 
     def on_srv(ev):
-        t_rx = time.monotonic_ns(); typ = ev["type"]; cnt[typ] += 1; rx.append([typ, ev["n"], ev["t"], t_rx])
+        t_rx = SI.simdi_ns(); typ = ev["type"]; cnt[typ] += 1; rx.append([typ, ev["n"], ev["t"], t_rx])
         if typ == "audio_out": player.hold(ev["body"]["sys"], ev["body"]["chunk"], ev["body"]["pcm"], last=ev["body"].get("last"))
         elif typ == "play":
             b = ev["body"]; pol_ = b.get("policy") or {}
@@ -176,13 +245,22 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
         mic.stop("ısınma 10 s'de bitmedi"); raise RuntimeError(f"ses cihazı ısınmadı: {mic.err}")
     D_ms = mic.d_est_ms() or 0.0
     cfg.update(cihaz=json.dumps(mic.dev_info, ensure_ascii=False))      # ısınma boşalmaları client.json'da (late.isinma_underruns)
-    t0 = time.monotonic_ns() + 20_000_000
+    t0 = SI.simdi_ns() + 20_000_000
     cli.send(E.make("hello", {"ver": 1, "sr_dev": 48000, "sr_in": SR, "sr_out": SR, "block_ms": 10, "D_ms": float(D_ms), "t_sample": t0, "cfg": cfg}))
     mic.go()
-    th = threading.Thread(target=klavye, args=(kapi, bitti, yaz), daemon=True); th.start()
-    if kontrol: threading.Thread(target=kontrol_sunucu, args=(kontrol, kapi, bitti, yaz), daemon=True).start()
-    yaz(f"hazır · cihaz {mic.dev_info['in']} / {mic.dev_info['out']} · yankı giderici {aec} · kip {kip}")
-    yaz("tuşlar: b basılı tut = bas-konuş (bırakınca dinleme kapanır) · boşluk = sürekli dinlemeyi aç/kapa · q = çık")
+    yazilar = []                                                   # S11a: gönderilen yazılı sözler (client.json)
+
+    def metin(t, kes=False):
+        """Yazılı söz → user_text (a = o anki ses saati). Sıra yöneticisi kuyruğa alır; sıra boşalınca söz alır (kes: çalan cevabı keser)."""
+        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {})}
+        cli.send(E.make("user_text", body, src="client", a=a)); yazilar.append({"a": a, "t_ns": SI.simdi_ns(), **body})
+        return "yaz"
+
+    th = threading.Thread(target=klavye, args=(kapi, bitti, yaz, metin), daemon=True); th.start()
+    if kontrol: threading.Thread(target=kontrol_sunucu, args=(kontrol, kapi, bitti, yaz, metin), daemon=True).start()
+    yaz(f"hazır · cihaz {mic.dev_info['in']} / {mic.dev_info['out']}{' (' + mic.dev_info['api'] + ')' if mic.dev_info.get('api') else ''}"
+        f"{' · WASAPI açılamadı: ' + mic.dev_info['wasapi_hatasi'][:80] if mic.dev_info.get('wasapi_hatasi') else ''} · yankı giderici {aec} · kip {kip}")
+    yaz("tuşlar: b basılı tut = bas-konuş (bırakınca dinleme kapanır) · boşluk = sürekli dinlemeyi aç/kapa · t = yazı yaz · q = çık")
     for k, ad in (("@DEFAULT_AUDIO_SOURCE@", "mikrofon"), ("@DEFAULT_AUDIO_SINK@", "hoparlör")):   # 28 Kas: ilk canlı denemede mikrofon susturulmuştu
         try: v = subprocess.run(["wpctl", "get-volume", k], capture_output=True, text=True, timeout=2).stdout.strip()
         except (OSError, subprocess.SubprocessError): continue
@@ -211,11 +289,11 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
          "n_out": int(mic.n_out), "sure_s": round(mic.n_out / SR, 2), "late": mic.late_stats(), "kip_log": kapi.kayit(mic.t0_ns or t0), "kip_log_saat": "s, ilk mikrofon örneğinden (t0_ns_gercek)",
          "plays": plays, "placements": [{k: v for k, v in it.items() if k not in ("pcm", "chunks")} for it in player.log], "player": player.stats,
          "vad": dsp.vad_log, "audio_frames": dsp.frames, "audio_dropped": cli.audio_dropped, "rx_counts": dict(cnt),
-         "bus": cli.info(), "rx": {"cols": ["type", "n", "t_send", "t_rx"], "rows": rx}, "kayit": bool(kayit)}
-    json.dump(C, open(os.path.join(d, "client.json"), "w"), ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
+         "bus": cli.info(), "yazilar": yazilar, "rx": {"cols": ["type", "n", "t_send", "t_rx"], "rows": rx}, "kayit": bool(kayit)}
+    json.dump(C, open(os.path.join(d, "client.json"), "w", encoding="utf-8"), ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
     json.dump({"profile": profile, "n": 1, "sessions": [{"k": 0, "id": sess, "sess": sess, "err": mic.err, "srv_gone": srv_gone,
                                                           "n_out": int(mic.n_out), "late": C["late"], "player": player.stats}]},
-              open(os.path.join(out, "p1.json"), "w"), ensure_ascii=False, default=str)
+              open(os.path.join(out, "p1.json"), "w", encoding="utf-8"), ensure_ascii=False, default=str)
     return C
 
 
@@ -232,7 +310,7 @@ def main(argv=None):
     ap.add_argument("--kip", default="ac", choices=["ac", "kapali", "bas"])
     ap.add_argument("--max_s", type=float, default=0.0); ap.add_argument("--kayit", type=int, default=1, choices=[0, 1])
     ap.add_argument("--sess", default=None); ap.add_argument("--enjekte", default=None, help="düzenek: 16 kHz wav, mikrofona eklenir")
-    ap.add_argument("--kontrol", default=None, help="S10c: denetim soketi yolu (ac | kapat | bas | birak | dur)")
+    ap.add_argument("--kontrol", default=None, help="S10c: denetim soketi yolu (ac | kapat | bas | birak | dur | yaz {json})")
     a = ap.parse_args(argv)
     dev = int(a.device) if a.device and a.device.isdigit() else a.device
     C = asyncio.run(run_client(a.sock, a.out, profile=a.profile, aec=a.aec, device=dev, kip=a.kip, max_s=a.max_s, kayit=bool(a.kayit), sess=a.sess, enjekte=a.enjekte, kontrol=a.kontrol))

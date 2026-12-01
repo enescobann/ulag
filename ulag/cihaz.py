@@ -16,6 +16,7 @@
 P1 modülü: torch içe aktarmaz.
 """
 import queue, threading, time, wave
+from . import sistem as SI
 import numpy as np
 
 SR = 16000; BLOCK = 160; SR_DEV = 48000; BLOCK_DEV = 480
@@ -58,7 +59,9 @@ class _LK:
 def rt_iste(tid, prio=10):
     """RealtimeKit'ten (yetkisiz) iş parçacığına SCHED_RR öncelik iste (26 Kas: yabancı yükte geri çağırma 63 ms gecikti; `ulimit -r` 0).
     rtkit, sürecin RLIMIT_RTTIME'ının sınırı (200 ms) aşmamasını şart koşar. Döner: 'rt<prio>' | 'nice-15' | 'yok: <sebep>'."""
-    import os, resource, subprocess
+    import os, subprocess
+    if os.name == "nt": return _win_oncelik(tid)                           # S11c: Windows'ta rtkit yok
+    import resource
     try: resource.setrlimit(resource.RLIMIT_RTTIME, (150_000, 200_000))
     except (ValueError, OSError, AttributeError) as e: return f"yok: RLIMIT_RTTIME {e}"
     base = ["busctl", "--system", "call", "org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1", "org.freedesktop.RealtimeKit1"]
@@ -66,6 +69,43 @@ def rt_iste(tid, prio=10):
     if r.returncode == 0: return f"rt{prio}"
     r2 = subprocess.run(base + ["MakeThreadHighPriorityWithPID", "tti", str(os.getpid()), str(tid), "-15"], capture_output=True, text=True, timeout=5)
     return "nice-15" if r2.returncode == 0 else f"yok: {r.stderr.strip()[:120]}"
+
+
+def _win_oncelik(tid):
+    """Windows: yalnız çağıran iş parçacığına THREAD_PRIORITY_TIME_CRITICAL. PortAudio'nun geri çağırma iş parçacığına dokunulmaz
+    (WASAPI onu kendisi yükseltir)."""
+    import threading
+    if tid != threading.get_native_id(): return "yok: geri çağırma önceliği PortAudio/WASAPI'de"
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        return "win-time-critical" if k.SetThreadPriority(k.GetCurrentThread(), 15) else "yok: SetThreadPriority"
+    except Exception as e: return f"yok: {e!r}"[:120]
+
+
+def aygit_sec(sd, device, windows=None):
+    """Windows'ta aygıt verilmemişse varsayılan giriş/çıkışın WASAPI karşılığı (Windows sınaması Ö8, 1 Ara 2026): sounddevice'ın
+    varsayılanı MME; 10 ms blok / 20 ms gecikmeyle sürekli taşıyordu (oturum başına yüzlerce taşma, kesik ses, yanlış tanıma).
+    WASAPI'de aynı ayarlarla 97 s'de taşma 0. Seçilen aygıtların ikisi de WASAPI ise 48 kHz'i Windows'un dönüştürmesine izin verilir
+    (auto_convert; aygıtın doğal hızı 44,1 kHz olabilir). Dönüş: (device, extra_settings, api_adi). Linux'ta dokunulmaz."""
+    from .sistem import WINDOWS
+    if not (WINDOWS if windows is None else windows): return device, None, None
+    try: apis = list(sd.query_hostapis())
+    except Exception: return device, None, None
+    wi = next((i for i, h in enumerate(apis) if "WASAPI" in h["name"]), None)
+    if wi is None: return device, None, None
+    if device is None:
+        gi, co = apis[wi].get("default_input_device", -1), apis[wi].get("default_output_device", -1)
+        if gi is not None and co is not None and gi >= 0 and co >= 0: device = (gi, co)
+        else: return None, None, None
+    try:
+        ii = sd.query_devices(device[0] if isinstance(device, (tuple, list)) else device, "input")
+        oo = sd.query_devices(device[1] if isinstance(device, (tuple, list)) else device, "output")
+    except Exception: return device, None, None
+    if ii.get("hostapi") != wi or oo.get("hostapi") != wi: return device, None, apis[ii.get("hostapi", 0)]["name"] if apis else None
+    try: ek = sd.WasapiSettings(auto_convert=True)
+    except Exception: ek = None
+    return device, ek, apis[wi]["name"]
 
 
 def make_aec(kind):
@@ -122,7 +162,7 @@ class LiveMic:
 
     # ------------------------------------------------------------- PortAudio geri çağırması (yalnız kopya)
     def _cb(self, indata, outdata, frames, tinfo, status):
-        now = time.monotonic_ns()
+        now = SI.simdi_ns()
         if self.cb_tid is None: self.cb_tid = threading.get_native_id()
         if self._last_cb is not None:
             g = now - self._last_cb; self.cb_gap_ns.append(g)
@@ -173,13 +213,13 @@ class LiveMic:
                 try: x48, d_in, d_out, t_cb = self.inq.get(timeout=1.0)
                 except queue.Empty: raise RuntimeError("ses cihazından 1 s veri gelmedi (cihaz durdu ya da kayboldu)")
                 if t_end is None and self.max_s > 0 and self.t0_ns is not None: t_end = time.monotonic() + self.max_s
-                uy = time.monotonic_ns() - t_cb                              # geri çağırmadan işçinin uyanmasına
+                uy = SI.simdi_ns() - t_cb                              # geri çağırmadan işçinin uyanmasına
                 if self.ready.is_set():
                     self.uyanma_ns.append(uy)
                     if uy > 10_000_000 and len(self.olaylar) < 500: self.olaylar.append([self.stats["cb"], round(uy / 1e6, 2), "isci_gec_uyandi"])
                 acc = np.concatenate([acc, down.resample_chunk(x48)])
                 while len(acc) >= BLOCK and not self._stop.is_set():
-                    t0 = time.monotonic_ns()
+                    t0 = SI.simdi_ns()
                     raw = acc[:BLOCK]; acc = acc[BLOCK:]
                     if not self._go.is_set() or warm < self.warm_blocks:      # ısınma: saat işlemez
                         warm += 1
@@ -224,7 +264,7 @@ class LiveMic:
                     with self.out_lock: self.out_fifo = np.concatenate([self.out_fifo, y48.astype(np.float32)])
                     if self.rec is not None:
                         self.rec["mic_ham"].write(np.clip(np.round(raw * 32767), -32768, 32767)); self.rec["mic"].write(blk); self.rec["out"].write(o)
-                    dtp = time.monotonic_ns() - t0; self.proc_ns.append(dtp)
+                    dtp = SI.simdi_ns() - t0; self.proc_ns.append(dtp)
                     if dtp > 15_000_000 and len(self.olaylar) < 500: self.olaylar.append([self.stats["cb"], round(dtp / 1e6, 2), "isci_yavas"])
                     j += 1; self.j = j
                 if t_end is not None and time.monotonic() >= t_end: break
@@ -235,11 +275,21 @@ class LiveMic:
 
     def start(self):
         import sounddevice as sd
-        self.stream = sd.Stream(samplerate=SR_DEV, blocksize=BLOCK_DEV, channels=1, dtype="float32", device=self.device,
-                                latency=self.latency, callback=self._cb)
+        aygit, ek, api = aygit_sec(sd, self.device); geri = None
+        try:
+            self.stream = sd.Stream(samplerate=SR_DEV, blocksize=BLOCK_DEV, channels=1, dtype="float32", device=aygit,
+                                    latency=self.latency, callback=self._cb, extra_settings=ek)
+        except Exception as e:
+            if aygit is self.device and ek is None: raise
+            geri = f"{api}: {e}"                      # WASAPI açılamadı: sounddevice'ın varsayılanına dön (ve bunu kaydet)
+            self.stream = sd.Stream(samplerate=SR_DEV, blocksize=BLOCK_DEV, channels=1, dtype="float32", device=self.device,
+                                    latency=self.latency, callback=self._cb)
         di = sd.query_devices(self.stream.device[0]); do = sd.query_devices(self.stream.device[1])
-        self.dev_info = {"in": di["name"], "out": do["name"], "latency_s": list(self.stream.latency), "sr": SR_DEV, "block": BLOCK_DEV,
-                         "jitter_blocks": self.jitter, "aec": self.aec_kind, "rt": self.rt_durum}
+        try: api = sd.query_hostapis(di["hostapi"])["name"]
+        except Exception: pass
+        self.dev_info = {"in": di["name"], "out": do["name"], "api": api, "latency_s": list(self.stream.latency), "sr": SR_DEV,
+                         "block": BLOCK_DEV, "jitter_blocks": self.jitter, "aec": self.aec_kind, "rt": self.rt_durum}
+        if geri: self.dev_info["wasapi_hatasi"] = geri
         th = threading.Thread(target=self.run, name="livemic", daemon=True); th.start()
         self.stream.start(); self.t_start = time.time()
         return th

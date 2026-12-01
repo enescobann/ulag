@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ulag-piper"
-version = "0.1.0a0"
+version = "0.1.0a1"
 description = "ulag için Piper TTS eklentisi (ayrı süreç)"
 readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-dependencies = ["ulag>=0.1.0a0", "piper-tts>=1.8,<1.9", "onnxruntime>=1.17", "soxr>=0.3", "numpy>=1.26"]
+dependencies = ["ulag>=0.1.0a1", "piper-tts>=1.8,<1.9", "onnxruntime>=1.17", "soxr>=0.3", "numpy>=1.26"]
 
 [tool.setuptools]
 packages = ["ulag_piper"]

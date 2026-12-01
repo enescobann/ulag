@@ -15,6 +15,7 @@ Eklenti başka bir motor da olabilir: aynı iletileri konuşan her süreç (komu
 import os, queue, socket, struct, subprocess, sys, threading, time
 import numpy as np
 from . import events as E
+from . import sistem as SI
 
 HDR = struct.Struct(">I")
 
@@ -45,26 +46,26 @@ def _tam(sock, n):
 class EklentiTTS:
     def __init__(self, on_chunk, komut=None, sock_yol=None, ayar=None, log=None, baglan_s=30.0):
         self.on_chunk = on_chunk; self.ayar = ayar or {}; self.tts = None; self.aff_after = None; self.opts = None; self.err = None
-        self.sock_yol = sock_yol or f"/tmp/ulag_tts_{os.getpid()}.sock"
+        self.sock_yol = sock_yol or SI.soket_adresi(SI.gecici_yol(f"ulag_tts_{os.getpid()}.sock"))   # S11c: Windows'ta yerel TCP
         self.komut = komut or [sys.executable, "-m", "ulag_piper", "--sock", self.sock_yol]
         self.log, self.baglan_s = log, baglan_s
         self.q = _Kuyruk(self); self.ready = threading.Event(); self._bekleyen = {}; self._n = 0; self._kilit = threading.Lock()
         self.p = None; self.s = None; self.th = None
 
     def start(self, timeout=90):
-        if os.path.exists(self.sock_yol): os.unlink(self.sock_yol)
+        SI.adres_birak(self.sock_yol)
         lf = open(self.log, "ab") if self.log else subprocess.DEVNULL
-        self.p = subprocess.Popen(self.komut, stdout=lf, stderr=subprocess.STDOUT, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env = SI.cocuk_ortami(dict(os.environ))     # tek başına kullanımda da anahtar + UTF-8 kipi (Windows sınaması Ö1, Ö6)
+        self.p = subprocess.Popen(self.komut, stdout=lf, stderr=subprocess.STDOUT, env=env, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         t_son = time.monotonic() + self.baglan_s
         while True:
             if self.p.poll() is not None: raise RuntimeError(f"TTS eklentisi açılmadan çıktı (rc {self.p.returncode}; günlük {self.log})")
             try:
-                self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.s.connect(self.sock_yol); break
-            except (FileNotFoundError, ConnectionRefusedError):
-                self.s.close()
+                self.s = SI.baglan(self.sock_yol); self.s.settimeout(None); break
+            except (FileNotFoundError, ConnectionRefusedError, OSError):
                 if time.monotonic() > t_son: raise TimeoutError("TTS eklentisine bağlanılamadı")
                 time.sleep(0.05)
-        gonder(self.s, {"op": "merhaba", "ayar": self.ayar})
+        gonder(self.s, {"op": "merhaba", "ayar": self.ayar, **({"anahtar": SI.anahtar()} if SI.tcp_mi(self.sock_yol) else {})})
         self.s.settimeout(timeout); r = al(self.s); self.s.settimeout(None)
         if not r or r.get("op") != "hazir": raise RuntimeError(f"TTS eklentisi hazır olmadı: {r}")
         self.opts, self.aff_after = r.get("opts"), r.get("aff")
