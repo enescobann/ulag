@@ -13,7 +13,7 @@ yönetmektir:
 - **Kulaklıksız çalışır.** Yankı giderici, hoparlörden çıkan asistan sesini mikrofon sinyalinden ayıklar; asistan kendi sesini
   kullanıcı konuşması sanmaz.
 
-> **Sürüm 0.1.0a1 (alfa).** Programlama arayüzü, komut satırı seçenekleri ve varsayılan ayarlar sonraki sürümlerde değişebilir.
+> **Sürüm 0.1.0a3 (alfa).** Programlama arayüzü, komut satırı seçenekleri ve varsayılan ayarlar sonraki sürümlerde değişebilir.
 
 `ulag` bir model değildir. Hazır açık modelleri (konuşma tanıma, dil modeli, konuşma sentezi, ses etkinliği algılama) bir araya
 getiren sistemdir; bu depo süreç mimarisini, konuşma sırası yönetimini ve kurulum araçlarını içerir. Kullanılan modeller üçüncü
