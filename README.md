@@ -138,7 +138,7 @@ ulag --cihaz 3              # aygıtı numarayla ya da adın bir parçasıyla se
 ulag --kayit 1              # olaylara ek olarak mikrofon ve hoparlör seslerini de kaydeder
 ulag --aec yok              # yankı gidericiyi kapatır (kulaklıkla kullanım)
 ulag --metin                # tam metin kipi: ses açılmaz, uçbirimde yazışılır
-ulag sunucu                 # OpenAI Realtime uyumlu WebSocket sunucusu (aşağıda)
+ulag sunucu                 # OpenAI Realtime uyumlu WebSocket sunucusu (aşağıda; --istemci_araclari ile uygulamanın araçları)
 ulag denetle [DİZİN]        # kurulumu ya da yalnız bir model paketini denetler
 ulag --hafiza kapali        # bu oturum hafızaya ne yazar ne okur
 ulag --araclar kapali       # yerleşik araçlar (saat, zamanlayıcı, hesap, Vikipedi, hava durumu) kapalı
@@ -319,10 +319,17 @@ ulag sunucu                         # ws://127.0.0.1:8790/v1/realtime  (--port i
 - **Ses biçimi:** 24 kHz, 16 bit, tek kanal PCM (`input_audio_buffer.append`, `response.output_audio.delta`). Ses gerçek zamanlı akar.
   Yankıyı istemci gidermelidir (tarayıcıların yankı gidericisi yeterlidir).
 - **Desteklenen olaylar:** `session.update`, `input_audio_buffer.append` / `clear`, `conversation.item.create` (kullanıcının yazılı iletisi;
-  kesmeden, sıra boşalınca cevaplanır), `response.create` (yok sayılır; cevap kendiliğinden gelir), `conversation.item.truncate`.
+  kesmeden, sıra boşalınca cevaplanır; ya da araç sonucu `function_call_output`), `response.create` (yok sayılır; cevap kendiliğinden gelir), `conversation.item.truncate`.
   Sunucudan: `session.created` / `updated`, `input_audio_buffer.speech_started` / `speech_stopped`,
   `conversation.item.input_audio_transcription.completed`, `response.created` … `response.output_audio.delta`,
   `response.output_audio_transcript.delta` … `response.done` (`completed` ya da araya girildiyse `cancelled`), `error`.
+- **Araçlar:** Yerleşik araçları sunucu kendisi yürütür. Uygulamanın kendi araçları sunucu açılırken JSON dosyasıyla tanımlanır
+  (OpenAI Realtime ya da Chat biçimi; `ulag sunucu --istemci_araclari araclar.json`). Bütün araçlar `session.created` içinde `tools`
+  olarak listelenir. Asistan uygulamanın bir aracını çağırınca sunucu `response.output_item.added` (`function_call`),
+  `response.function_call_arguments.delta` / `.done` ve `response.done` gönderir. Uygulama işi yapıp sonucu
+  `conversation.item.create {"type": "function_call_output", "call_id": …, "output": …}` ile verir; asistan sonucu sesli söyler
+  (`response.create` gerekmez, gönderilirse yok sayılır). Araçlar açılışta sabittir: `session.update` ile yeni araç eklenemez
+  (`error`, `unsupported_tool`). Aynı cevapta hem yerleşik hem uygulama aracı çağrılması sınanmadı.
 - **Farklar:** Söz sonunu her zaman bu sistemin sıra yöneticisi bulur (`input_audio_buffer.commit` gerekmez). Asistan konuşurken
   `speech_started` gönderilmez; "hı hı" gibi kısa geri bildirimler cevabı kesmez, gerçek bir araya girmede cevap `cancelled` olarak biter.
   `response.cancel`, talimat ve ses seçimi bu sürümde desteklenmez. OpenAI'nin resmî istemci kütüphaneleriyle uyum sınanmadı.
@@ -422,6 +429,7 @@ python tests/test_kontrol.py       # istemci denetim soketi ve dinleme kapısı
 python tests/test_metin.py         # yazılı sözün sıra yöneticisindeki kuralları (GPU ve model gerekmez)
 python tests/test_metin_kipi.py    # tam metin kipi uçtan uca (kurulum ve GPU gerekir)
 python tests/test_ws.py            # WebSocket sunucusu uçtan uca (kurulum, GPU ve [sunucu] eki gerekir)
+python tests/test_ws_arac.py       # WebSocket sunucusunda araçlar: function_call olayları ve sonuç (kurulum, GPU, [sunucu])
 python tests/test_paket.py         # model paketi yükleyicisi (kurulu model paketi gerekir)
 python tests/test_mesajlar.py      # sohbet geçmişi (kurulu model paketi gerekir)
 python tests/test_hafiza.py        # hafıza dizini, saklama, silme, çıkarımın uygulanması ve blok (GPU ve model gerekmez)

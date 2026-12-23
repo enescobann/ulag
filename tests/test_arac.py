@@ -106,4 +106,8 @@ hz = {t["function"]["name"] for t in KV.tanimlar() if (t.get("ulag") or {}).get(
 assert hz == {"saat_tarih", "zamanlayici_kur", "zamanlayicilar", "zamanlayici_iptal", "hesapla"}, hz; n += 1
 assert KV.yurut({"ad": "hesapla", "arg": {"ifade": "12*37"}})["sonuc"] == 444 and "hata" in KV.yurut({"ad": "hesapla", "arg": {"ifade": "open('x')"}}); n += 1
 assert KV.yurut({"ad": "zamanlayici_kur", "arg": {"sure": "iki dakika"}})["sure"] == "2 dakika" and V.ZAMANLAYICI.iptal() == 1; n += 1
+# 8) Realtime istemci aracı (23 Ara): Realtime biçimli tanım; yürütücüsüz araç yalnız ws kipinde istemcinin
+KR = AR.AracKaydi(V.VARSAYILAN + [{"type": "function", "name": "isik_ac", "description": "Işığı açar",
+                                   "parameters": {"type": "object", "properties": {"oda": {"type": "string"}}}}])
+assert KR.istemci_mi("isik_ac", True) and not KR.istemci_mi("isik_ac") and not KR.istemci_mi("saat_tarih", True); n += 1
 print(f"test_arac: {n}/{n} geçti")

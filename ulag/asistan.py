@@ -98,7 +98,8 @@ class Asistan:
                 self.araclar = AracKaydi(())
         if len(self.araclar):                                              # S9: tanımlar dosyaya, yürütücüler bu süreçte kalır
             if self.mikrofon.startswith("dosya:"): raise AsistanHatasi("araç çağırma dosya mikrofonunda yok (yürütme yazılı söz yolundan)")
-            self.araclar.yaz(self.cikti + ".araclar.json"); cmd += ["--araclar", self.cikti + ".araclar.json"]
+            self.araclar.yaz(self.cikti + ".araclar.json", istemci=self.mikrofon == "ws")
+            cmd += ["--araclar", self.cikti + ".araclar.json"]
         env = SI.cocuk_ortami(dict(os.environ))                            # S11c: paylaşılan anahtar (TCP) + UTF-8 kipi (Windows)
         if self.paket: env["ULAG_PAKET"] = self.paket.kok; env.setdefault("ULAG_PAKET_DENETIM", "tam")
         self._log = open(self.cikti + ".log", "ab")
@@ -152,13 +153,15 @@ class Asistan:
             for i in range(self._arac_i, len(tum)):
                 m = tum[i]
                 if m.get("role") != "assistant" or not m.get("tool_calls"): continue
+                cs = [c for c in m["tool_calls"] if not self.araclar.istemci_mi((c.get("function") or {}).get("name"), self.mikrofon == "ws")]
+                if not cs: continue                                           # Realtime istemcisinin araçları: ws_istemci iletir
                 self._arac_suruyor = True
                 try:
                     j = next((k for k in range(i - 1, -1, -1) if tum[k].get("role") == "user"), None)
                     kul = tum[j].get("content", "") if j is not None else ""
                     sordu = j is not None and any(x.get("role") == "assistant" and (x.get("content") or "").rstrip().endswith("?")
                                                   for x in tum[max(0, j - 1):j])          # asistan hemen önce soru sordu (onay)
-                    yan = [self._arac_yurut(c, kul, sordu) for c in m["tool_calls"]]
+                    yan = [self._arac_yurut(c, kul, sordu) for c in cs]
                     metin = "\n".join("<tool_response>\n" + json.dumps(y, ensure_ascii=False, default=str) + "\n</tool_response>" for y in yan)
                     self._gonder("yaz " + json.dumps({"text": metin, "arac": True}, ensure_ascii=False))
                 except Exception as e:

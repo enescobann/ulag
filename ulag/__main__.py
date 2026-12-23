@@ -81,11 +81,18 @@ def main(argv=None):
     ap.add_argument("--hafiza", default="ac", choices=["ac", "kapali"], help="oturumlar arası hafıza (varsayılan ac; kapali: bu oturum ne okur ne yazar)")
     ap.add_argument("--araclar", default="ac", choices=["ac", "kapali"],
                     help="yerleşik araçlar: saat, zamanlayıcı, hesap, Vikipedi, hava durumu (varsayılan ac; ağ araçları sorguyu dış servise gönderir)")
+    if sunucu:
+        ap.add_argument("--istemci_araclari", default=None, help="Realtime uygulamasının araçları (JSON listesi, OpenAI biçimi): uygulama "
+                        "yürütür (response.function_call_arguments.done → conversation.item.create function_call_output)")
     ap.set_defaults(kip="ac", cihaz=None, aec="livekit", kayit=0, metin=False, port=8790)
     a = ap.parse_args(argv)
     from .asistan import Asistan, AsistanHatasi
     from .paket import PaketHatasi
     araclar = [] if a.araclar == "kapali" else None
+    if sunucu and getattr(a, "istemci_araclari", None):
+        from .arac import yukle
+        from .araclar_varsayilan import VARSAYILAN
+        araclar = (list(VARSAYILAN) if araclar is None else []) + yukle(a.istemci_araclari)
     try:
         s = Asistan(araclar=araclar, paket=a.paket or os.environ.get("ULAG_PAKET"), kip=a.kip, aec=a.aec, cikti=a.cikti, kayit=bool(a.kayit),
                     klavye=True, cihaz=a.cihaz, ses=not a.metin, mikrofon="ws" if sunucu else "canli", port=a.port, hafiza=a.hafiza == "ac")

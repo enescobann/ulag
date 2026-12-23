@@ -307,6 +307,9 @@ class AracKaydi:
 
     def ekle(self, x, islev=None):
         """x: @arac işlevi ya da tür ipuçlu herhangi bir işlev, ya da OpenAI biçiminde tanım (sözlük; islev ayrıca verilir)."""
+        if isinstance(x, dict) and "function" not in x and x.get("name"):     # Realtime biçimi {"type": "function", "name", ...}
+            x = {"type": "function", "function": {k: x[k] for k in ("name", "description", "parameters") if k in x},
+                 **({"ulag": x["ulag"]} if "ulag" in x else {})}
         if callable(x) and not isinstance(x, dict): t, islev = islevden_tanim(x), x
         elif isinstance(x, dict) and isinstance(x.get("function"), dict) and x["function"].get("name"): t = json.loads(json.dumps(x))
         else: raise AracHatasi("araç: işlev ya da {'type': 'function', 'function': {'name': ...}} tanımı olmalı")
@@ -324,8 +327,17 @@ class AracKaydi:
     def ust(self, ad): return (self._a[ad][0].get("ulag") or {}) if ad in self._a else {}
     def __len__(self): return len(self._a)
 
-    def yaz(self, yol):
-        with open(yol + ".tmp", "w", encoding="utf-8") as f: json.dump(self.tanimlar(), f, ensure_ascii=False, indent=1)
+    def istemci_mi(self, ad, ws=False):
+        """Realtime (ws) kipinde yürütücüsü bu süreçte olmayan araç istemcinindir (uygulama yürütür, sonucu function_call_output ile verir)."""
+        return bool(ws) and ad in self._a and self._a[ad][1] is None
+
+    def yaz(self, yol, istemci=False):
+        """Tanımları dosyaya (P2 istemi, P3 dilbilgisi, ws_istemci). istemci=True: yürütücüsüz araçlar "ulag": {"istemci": true} alır."""
+        T = []
+        for t, f in self._a.values():
+            if istemci and f is None: t = dict(t, ulag=dict(t.get("ulag") or {}, istemci=True))
+            T.append(t)
+        with open(yol + ".tmp", "w", encoding="utf-8") as f: json.dump(T, f, ensure_ascii=False, indent=1)
         import os; os.replace(yol + ".tmp", yol)
 
     def yurut(self, cagri, simdi=None):

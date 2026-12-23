@@ -281,6 +281,7 @@ def run(a):
     if ws:
         p1_args = [PY, "-m", "ulag.ws_istemci", "--sock", sock, "--out", out, "--profile", a.profile, "--max_s", str(a.canli_max_s),
                    "--port", str(a.ws_port)]
+        if getattr(a, "araclar", ""): p1_args += ["--araclar", os.path.abspath(a.araclar)]          # S9: Realtime araç olayları (23 Ara)
         if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]
         meta["secenekler"].update(ws={"port": a.ws_port, "max_s": a.canli_max_s})
     elif metin:
