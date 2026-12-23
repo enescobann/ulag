@@ -66,7 +66,7 @@ class Kimlik:
     def __call__(self, on): self.n[on] += 1; return f"{on}_{self.n[on]:04d}"
 
 
-async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=None, max_s=0.0, sess=None, anahtar=None):
+async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=None, max_s=0.0, sess=None, anahtar=None, araclar_yol=None):
     import soxr
     from websockets.asyncio.server import serve
     from websockets.datastructures import Headers
@@ -109,15 +109,23 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
 
     def _cevap_basla(k):
         if st["resp"] is not None: _cevap_bitir("cancelled")
-        r = {"sys": k, "id": kid("resp"), "item": kid("item"), "metin": [], "out": [], "basladi": False}
+        r = {"sys": k, "id": kid("resp"), "item": kid("item"), "metin": [], "out": [], "basladi": False, "bek": []}
         st["resp"] = r; onceki = st["kelime"].pop(k, [])
-        ws_gonder({"type": "response.created", "response": {"id": r["id"], "object": "realtime.response", "status": "in_progress", "output": []}})
-        ws_gonder({"type": "response.output_item.added", "response_id": r["id"], "output_index": 0,
-                   "item": {"id": r["item"], "object": "realtime.item", "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
         for t in onceki: _metin_ekle(r, t)                  # play'den önce gelen (tutulan) parçaların kelimeleri
         st["kelime"].clear()
 
+    def _duyur_basla(r):
+        """response.created / output_item.added ilk kelime ya da ilk duyulur sesle gider (S9, 23 Ara): hızlı araç çağrısının boş parçası
+        (dolgusuz) istemciye içi boş bir cevap olarak görünmesin. O ana dek biriken sessizlik ardından gönderilir."""
+        if r["basladi"]: return
+        r["basladi"] = True
+        ws_gonder({"type": "response.created", "response": {"id": r["id"], "object": "realtime.response", "status": "in_progress", "output": []}})
+        ws_gonder({"type": "response.output_item.added", "response_id": r["id"], "output_index": 0,
+                   "item": {"id": r["item"], "object": "realtime.item", "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+        for x in r.pop("bek", []): ses_gonder(r, x)
+
     def _metin_ekle(r, t):
+        _duyur_basla(r)
         r["metin"].append(t)
         ws_gonder({"type": "response.output_audio_transcript.delta", "response_id": r["id"], "item_id": r["item"],
                    "output_index": 0, "content_index": 0, "delta": t + " "})
@@ -130,6 +138,7 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
         if r is None: return
         st["resp"] = None
         if r["out"]: ses_gonder(r, np.concatenate(r["out"]), son=True); r["out"] = []
+        if not r["basladi"]: return                         # ses de kelime de gelmedi (boş parça): istemciye cevap yok
         tr = " ".join(r["metin"]).strip()
         ws_gonder({"type": "response.output_audio.done", "response_id": r["id"], "item_id": r["item"], "output_index": 0, "content_index": 0})
         ws_gonder({"type": "response.output_audio_transcript.done", "response_id": r["id"], "item_id": r["item"], "output_index": 0,
@@ -144,6 +153,9 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
     out_rs = soxr.ResampleStream(SR, WS_SR, 1, dtype="int16")
 
     def ses_gonder(r, x16, son=False):
+        if not r["basladi"]:
+            if not np.any(x16): r["bek"].append(x16); return
+            _duyur_basla(r)
         y = out_rs.resample_chunk(x16.astype(np.int16), last=False)
         if len(y):
             st["out_n"] += len(y)
@@ -203,8 +215,8 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
     t0 = SI.simdi_ns() + 20_000_000
     cli.send(E.make("hello", {"ver": 1, "sr_dev": WS_SR, "sr_in": SR, "sr_out": SR, "block_ms": 10, "D_ms": 0.0, "t_sample": t0, "cfg": cfg}))
 
-    def metin(t, kes=False):
-        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {})}
+    def metin(t, kes=False, arac=False):
+        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {}), **({"arac": True} if arac else {})}
         cli.send(E.make("user_text", body, src="client", a=a)); yazilar.append({"a": a, "t_ns": SI.simdi_ns(), **body})
         return "yaz"
 
@@ -246,10 +258,21 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
     def giris_temizle():
         with giris_kilit: giris.clear(); giris_bekleyen[0] = 0
 
+    # S9 (23 Ara): araçlar. Açılışta tanımlıdır (istem oturum başında kurulur); session.update'teki tools yalnız bunların alt kümesi olabilir.
+    # Yerleşik araçları (saat, zamanlayıcı…) Asistan yürütür; "istemci" araçlarını uygulama yürütür: response.function_call_arguments.done
+    # → conversation.item.create {type: function_call_output, call_id, output} (+ response.create, yok sayılır).
+    from .arac import yukle as _yukle
+    ARAC = _yukle(araclar_yol) if araclar_yol and os.path.exists(araclar_yol) else []
+    IST = {t["function"]["name"] for t in ARAC if (t.get("ulag") or {}).get("istemci")}
+    rt_araclar = [{"type": "function", "name": t["function"]["name"], "description": t["function"].get("description", ""),
+                   "parameters": t["function"].get("parameters", {})} for t in ARAC]
+    bekleyen = {}                                                  # call_id → {"grup": n, "ad"}; grup = commit edilen asistan mesajı
+    ciktilar = {}                                                  # grup → {call_id: output}
     oturum = {"id": kid("sess"), "object": "realtime.session", "type": "realtime", "model": "ulag",
               "output_modalities": ["audio"], "instructions": "",
               "audio": {"input": {"format": {"type": "audio/pcm", "rate": WS_SR}, "turn_detection": {"type": "server_vad"}},
-                        "output": {"format": {"type": "audio/pcm", "rate": WS_SR}, "voice": "tr_TR-dfki-medium"}}}
+                        "output": {"format": {"type": "audio/pcm", "rate": WS_SR}, "voice": "tr_TR-dfki-medium"}},
+              "tools": rt_araclar, "tool_choice": "auto"}
 
     def hata(kod, mesaj, olay=None):
         ws_gonder({"type": "error", "error": {"type": "invalid_request_error", "code": kod, "message": mesaj, **({"event_id": olay} if olay else {})}})
@@ -258,6 +281,10 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
         t = ev.get("type", ""); kayit("gel", ev); eid = ev.get("event_id")
         if t == "input_audio_buffer.append": giris_ekle(ev.get("audio", ""))
         elif t == "input_audio_buffer.clear": giris_temizle(); ws_gonder({"type": "input_audio_buffer.cleared"})
+        elif t == "session.update" and (ev.get("session") or {}).get("tools") is not None and \
+                {x.get("name") for x in ev["session"]["tools"]} - {x["name"] for x in rt_araclar}:
+            yeni = sorted({x.get("name") for x in ev["session"]["tools"]} - {x["name"] for x in rt_araclar})
+            hata("unsupported_tool", f"araçlar sunucu açılışında tanımlanmalı (ulag sunucu --istemci_araclari): {', '.join(map(str, yeni))}", eid)
         elif t == "session.update":
             s = ev.get("session") or {}; fm = (((s.get("audio") or {}).get("input") or {}).get("format") or {})
             if fm and (fm.get("type") not in (None, "audio/pcm") or fm.get("rate") not in (None, WS_SR)):
@@ -266,6 +293,17 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
             ws_gonder({"type": "session.updated", "session": oturum})
         elif t == "conversation.item.create":
             it = ev.get("item") or {}
+            if it.get("type") == "function_call_output":
+                cid = it.get("call_id")
+                if cid not in bekleyen: hata("unknown_call_id", f"bekleyen araç çağrısı yok: {cid}", eid); return
+                iid = it.get("id") or kid("item"); g = bekleyen.pop(cid)["grup"]; ciktilar.setdefault(g, {})[cid] = str(it.get("output", ""))
+                ws_gonder({"type": "conversation.item.added", "previous_item_id": None,
+                           "item": {"id": iid, "object": "realtime.item", "type": "function_call_output", "call_id": cid,
+                                    "output": str(it.get("output", ""))}})
+                if not any(v["grup"] == g for v in bekleyen.values()):           # mesajın bütün çağrıları cevaplandı → beyne tek söz
+                    o = ciktilar.pop(g)
+                    metin("\n".join("<tool_response>\n" + o[c] + "\n</tool_response>" for c in o), arac=True)
+                return
             if it.get("type") == "message" and it.get("role") == "user":
                 txt = " ".join(c.get("text", "") for c in it.get("content") or [] if c.get("type") in ("input_text", "text")).strip()
                 if not txt: return hata("empty_text", "kullanıcı iletisinde input_text yok", eid)
@@ -339,8 +377,34 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
                     ws_gonder({"type": "conversation.item.input_audio_transcription.completed", "item_id": kid("item"),
                                "content_index": 0, "transcript": txt})
 
+    async def cagri_izle():
+        """Commit edilen (cevap kesilmeden biten) asistan mesajındaki istemci araç çağrıları → Realtime function_call olayları."""
+        from .mesajlar import oku
+        yol = os.path.join(out, "mesajlar_tum.json"); i0 = 0; grup = 0
+        while not bitti.is_set():
+            await asyncio.sleep(0.05)
+            tum = oku(yol)
+            if len(tum) < i0: i0 = len(tum)
+            for m in tum[i0:]:
+                cs = [c for c in (m.get("tool_calls") or []) if m.get("role") == "assistant" and c["function"]["name"] in IST]
+                if not cs: continue
+                grup += 1; rid = kid("resp"); items = []
+                ws_gonder({"type": "response.created", "response": {"id": rid, "object": "realtime.response", "status": "in_progress", "output": []}})
+                for j, c in enumerate(cs):
+                    iid = kid("item"); f = c["function"]; bekleyen[c["id"]] = {"grup": grup, "ad": f["name"]}
+                    item = {"id": iid, "object": "realtime.item", "type": "function_call", "status": "completed", "name": f["name"],
+                            "call_id": c["id"], "arguments": f["arguments"]}
+                    ws_gonder({"type": "response.output_item.added", "response_id": rid, "output_index": j, "item": dict(item, status="in_progress", arguments="")})
+                    ws_gonder({"type": "response.function_call_arguments.delta", "response_id": rid, "item_id": iid, "output_index": j,
+                               "call_id": c["id"], "delta": f["arguments"]})
+                    ws_gonder({"type": "response.function_call_arguments.done", "response_id": rid, "item_id": iid, "output_index": j,
+                               "call_id": c["id"], "name": f["name"], "arguments": f["arguments"]})
+                    ws_gonder({"type": "response.output_item.done", "response_id": rid, "output_index": j, "item": item}); items.append(item)
+                ws_gonder({"type": "response.done", "response": {"id": rid, "object": "realtime.response", "status": "completed", "output": items}})
+            i0 = len(tum)
+
     th = threading.Thread(target=saat, name="saat", daemon=True); th.start()
-    dt = asyncio.ensure_future(dokum_izle())
+    dt = asyncio.ensure_future(dokum_izle()); ct = asyncio.ensure_future(cagri_izle())
     if kontrol:
         from .client import Kapi, kontrol_sunucu
         threading.Thread(target=kontrol_sunucu, args=(kontrol, Kapi("kapali"), bitti, lambda m: None, metin), daemon=True).start()
@@ -351,7 +415,7 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
         print(f"hazır · {adres} · erişim anahtarı: {anahtar_yolu()}", flush=True)
         while not bitti.is_set(): await asyncio.sleep(0.05)              # Y1: yürütücüde bekleyen iş parçacığı kesilince çıkışı kilitliyordu
         srv.close()
-    dt.cancel()
+    dt.cancel(); ct.cancel()
     await loop.run_in_executor(None, th.join, 2)
     if not cli.closed: await cli.flush()
     await cli.close(); wlog.close()
@@ -375,8 +439,9 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--kontrol", default=None, help="denetim soketi yolu (yaz {json} | dur)")
     ap.add_argument("--max_s", type=float, default=0.0)
+    ap.add_argument("--araclar", default=None, help="S9: araç tanımları (Realtime tools ve istemci araçlarının function_call olayları)")
     a = ap.parse_args(argv)
-    C = asyncio.run(run_ws(a.sock, a.out, profile=a.profile, host=a.host, port=a.port, kontrol=a.kontrol, max_s=a.max_s, sess=a.sess))
+    C = asyncio.run(run_ws(a.sock, a.out, profile=a.profile, host=a.host, port=a.port, kontrol=a.kontrol, max_s=a.max_s, sess=a.sess, araclar_yol=a.araclar))
     return 0 if not C["srv_gone"] else 1
 
 

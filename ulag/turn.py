@@ -178,8 +178,12 @@ class Policy:
     g20_ms: int = 700                              # G20 / G21: DURAKLADI-GEÇ'te ses bu kadar ms'yi aşarsa iptal (G21), içinde bittiyse devam adayı
     g22_ms: int = 600                              # G22: ses bitti, bu kadar ms içinde kelime yok → resume
     cut_mark: str = "…"                            # G21: kesilen cevabın duyulan önekinden sonra bağlama yazılan işaret (§4.11 madde 5)
+    # S9 (23 Ara, kullanıcı: "Hızlı ve yavaş araç farkı ayrılsın"): hızlı araç adları. Cevap yalnız bu araçların çağrısıysa dolgu
+    # ("Bir saniye.") söylenmez: boş parça çalınıp hemen commit edilir, sonuç cevabı gecikmesiz gelir. Öteki (yavaş / işaretsiz) araçlar dolgulu.
+    arac_hizli: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, "arac_hizli", tuple(self.arac_hizli or ()))     # JSON'dan liste gelir (session.json)
         if self.profile not in PROFILES: raise ValueError(f"bilinmeyen profil {self.profile!r} {PROFILES}")
         if self.prosody_on or self.bc_ladder:      # sessizce yok sayılan bayrak olmasın (S5: ikisi de uygulanmadı)
             raise ValueError("prosody_on / bc_ladder S5'te uygulanmadı (PLAN §1: bayraklar kapalı)")
@@ -560,6 +564,28 @@ def _bc(op, seq, **kw):
     return {"op": op, "seq": seq, "n_tok": kw.get("max_tok", 0) if op == "gen" else 0, "logit_pos": None, **kw}
 
 
+ARAC_AC, ARAC_YANIT = "<tool_call>", "<tool_response>"          # S9 (arac/PLAN §3): tek belirteç; araçsız istemde model üretmez
+ARAC_DOLGU = "Bir saniye."                                         # cevap yalnız araç çağrısıysa söylenen (D5: içerikli sıra)
+
+
+def gorunur(text):
+    """Seslendirilecek kısım: <tool_call>'dan öncesi (çağrı gövdesi seslendirilmez; commit'te geçmişe girer). Araçsız metin aynen."""
+    i = text.find(ARAC_AC)
+    return text if i < 0 else text[:i].rstrip()
+
+
+_FN = re.compile(r"<function=([^>\s]+)>")
+
+
+def _bos_parca(text, hizli=()):
+    """Metin boş bittiyse tek parça: araç çağrısı varsa ARAC_DOLGU (bütün çağrılar hızlı araçsa boş parça: dolgu yok), yoksa "Evet."."""
+    if ARAC_AC in text:
+        ad = _FN.findall(text)
+        if ad and all(x in hizli for x in ad): return [{"chunk": 0, "text": "", "n_words": 0, "last": True, "why": "arac_hizli"}]
+        return [{"chunk": 0, "text": ARAC_DOLGU, "n_words": 2, "last": True, "why": "arac"}]
+    return [{"chunk": 0, "text": "Evet.", "n_words": 1, "last": True, "why": "empty"}]
+
+
 def recut(text, pol, final=False):
     """Durumsuz yeniden kesim (PLAN §2.0 b): biriken metin tts.Chunker ile baştan kesilir. final: EOG / max_reply (feed + finish).
     Artımlı Chunker.feed'le aynı parçaları verdiği 85 'chunker' bölümünde S1 cevaplarında token token sınanır."""
@@ -729,9 +755,9 @@ def _t0_gp(s, ev):                                 # KONUŞ + brain_out
     n_dec = max(0, b["n_tok"] - int(bool(eog)))
     text = s.text + (b.get("text") or ""); gen_n = s.gen_n + n_dec
     done = bool(eog) or gen_n >= s.pol.max_reply
-    ch = recut(text, s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
+    ch = recut(gorunur(text), s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
     if done:
-        if not ch: new = [{"chunk": 0, "text": "Evet.", "n_words": 1, "last": True, "why": "empty"}]   # 76 _finish_text
+        if not ch: new = _bos_parca(text, s.pol.arac_hizli)                                                              # 76 _finish_text
         elif not new: new = [{"chunk": s.n_chunks, "text": "", "n_words": 0, "last": True, "why": "son_isaret"}]
         new[-1]["last"] = True
     s1 = dc.replace(s, gen_inflight=False, text=text, gen_n=gen_n, text_done=done, n_chunks=s.n_chunks + len(new),
@@ -952,9 +978,9 @@ def _s3_bout(s, ev):                               # (dal) + brain_out: GPh
     n_dec = max(0, b["n_tok"] - int(bool(eog)))
     text = s.text + (b.get("text") or ""); gen_n = s.gen_n + n_dec
     done = bool(eog) or gen_n >= s.pol.max_reply
-    ch = recut(text, s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
+    ch = recut(gorunur(text), s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
     if done:
-        if not ch: new = [{"chunk": 0, "text": "Evet.", "n_words": 1, "last": True, "why": "empty"}]
+        if not ch: new = _bos_parca(text, s.pol.arac_hizli)
         elif not new: new = [{"chunk": s.n_chunks, "text": "", "n_words": 0, "last": True, "why": "son_isaret"}]
         new[-1]["last"] = True
     s1 = dc.replace(s, gen_inflight=False, text=text, gen_n=gen_n, text_done=done, n_chunks=s.n_chunks + len(new),
@@ -1713,7 +1739,12 @@ def txt_hazir(s):
 
 
 def _txt_parts(s, texts):
-    """Yazılar → (kuyruk_np, nokta, kelime sayısı): sonundaki noktalama ayrılır (.?! yoksa "."); başlık USER_OPEN / boşluk G2'deki gibi."""
+    """Yazılar → (kuyruk_np, nokta, kelime sayısı): sonundaki noktalama ayrılır (.?! yoksa "."); başlık USER_OPEN / boşluk G2'deki gibi.
+    S9: araç sonucu (<tool_response> blokları, user_text arac=true) olduğu gibi; 'nokta' kapanış etiketi (şablon biçimi)."""
+    if texts and texts[0].startswith(ARAC_YANIT):
+        t = "\n".join(texts); kap = "</tool_response>"
+        body, pn = (t[:-len(kap)], kap) if t.endswith(kap) else (t[:-1], t[-1:])
+        return (T0_USER_OPEN if s.need_open else ("" if s.after_open else "\n")) + body, pn, len(body.split())
     t = " ".join(texts).strip(); k = len(t)
     while k > 0 and not t[k - 1].isalnum(): k -= 1
     body, p = t[:k], t[k:].strip()
@@ -1757,7 +1788,8 @@ def _txt_kes(s, a):
 
 
 def _user_text(s, ev):                             # * + user_text: kuyruğa; kes=true ise çalan cevap kesilir; hazırsa hemen söz
-    b = ev["body"]; t = " ".join(str(b.get("text") or "").split()); a = ev["a"]
+    b = ev["body"]; a = ev["a"]
+    t = str(b.get("text") or "").strip() if b.get("arac") else " ".join(str(b.get("text") or "").split())   # S9: araç sonucu biçimiyle
     if not any(ch.isalnum() for ch in t) or s.pol.profile in ("s0a", "kayit"): return s, []   # D5: yalnız noktalama içerikli söz değil
     s1 = dc.replace(s, txt_q=s.txt_q + (t,)); cmds = []
     if a is None: return s1, []

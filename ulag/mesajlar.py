@@ -16,9 +16,20 @@ _THINK = re.compile(r"^<think>.*?</think>\s*", re.S)
 ROLLER = ("system", "user", "assistant")
 
 
+_YANIT = re.compile(r"<tool_response>\n?(.*?)\n?</tool_response>", re.S)
+
+
+def _cagri_kimligi(icerik, j):
+    import hashlib
+    return "call_" + hashlib.sha1(f"{j}:{icerik}".encode()).hexdigest()[:12]
+
+
 def bol(metin):
-    """ChatML metni (Qwen şablonu) → mesaj listesi. Bilinmeyen roller olduğu gibi geçer. Boş açık mesaj (yalnız rol başlığı) atılır."""
-    out = []
+    """ChatML metni (Qwen şablonu) → mesaj listesi. Bilinmeyen roller olduğu gibi geçer. Boş açık mesaj (yalnız rol başlığı) atılır.
+    S9 (23 Ara): asistanın <tool_call> blokları OpenAI biçiminde "tool_calls"a (content = çağrıdan önceki konuşma), yalnız
+    <tool_response> bloklarından oluşan kullanıcı sırası her yanıt için bir {"role": "tool"} mesajına çevrilir."""
+    from .arac import ayristir, CAGRI_AC
+    out = []; son_cagri = []
     for parca in metin.split(IM_START)[1:]:
         bas, _, govde = parca.partition("\n")
         rol = bas.strip(); kapali = IM_END in govde
@@ -26,7 +37,16 @@ def bol(metin):
         if rol == "assistant": icerik = _THINK.sub("", icerik)
         icerik = icerik.strip()
         if not kapali and not icerik: continue
+        if rol == "user" and icerik.startswith("<tool_response>") and kapali:
+            for j, y in enumerate(_YANIT.findall(icerik)):
+                out.append({"role": "tool", "tool_call_id": son_cagri[j] if j < len(son_cagri) else None, "content": y.strip()})
+            continue
         m = {"role": rol, "content": icerik}
+        if rol == "assistant" and CAGRI_AC in icerik:
+            cag, once = ayristir(icerik); m["content"] = once
+            m["tool_calls"] = [{"id": _cagri_kimligi(icerik, j), "type": "function",
+                                "function": {"name": c["ad"], "arguments": json.dumps(c["arg"], ensure_ascii=False)}} for j, c in enumerate(cag)]
+            son_cagri = [c["id"] for c in m["tool_calls"]]
         if not kapali: m["acik"] = True
         out.append(m)
     return out
@@ -43,7 +63,7 @@ def oku(yol):
     except (OSError, ValueError): return []
 
 
-def _anahtar(m): return (m.get("role"), m.get("content"))
+def _anahtar(m): return (m.get("role"), m.get("content"), json.dumps(m.get("tool_calls"), ensure_ascii=False) if m.get("tool_calls") else None)
 
 
 def birlestir(tum, yeni):

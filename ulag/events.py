@@ -262,9 +262,10 @@ TYPES = {
                                     sys=Opt(U()), a=Opt(U()), o=Opt(U())),
                 ext={"reason=unknown_sys": "S0a görev E: istemci tutmadığı sys için play alınca refuse ile cevap verir (KONUŞ canlılığı)"}),
     "xrun": Ev(C, ["client"], dict(dir=Enum("in", "out"), count=U())),
-    "user_text": Ev(C, ["client"], dict(text=Str(True)), opt=dict(kes=Opt(Bool())),
+    "user_text": Ev(C, ["client"], dict(text=Str(True)), opt=dict(kes=Opt(Bool()), arac=Opt(Bool())),
                     ext={"user_text": "S11a (30 Kas): yazılı kullanıcı sözü (Asistan.yaz → istemci denetim soketi). Varsayılan bekler: kuyruğa girer, "
-                                      "sıra boşalınca (asistan susmuş, kullanıcı konuşmuyor) beklemesiz söz alınır. kes=true: çalan cevap kesilir"}),
+                                      "sıra boşalınca (asistan susmuş, kullanıcı konuşmuyor) beklemesiz söz alınır. kes=true: çalan cevap kesilir",
+                         "arac": "S9 (23 Ara): metin araç sonucudur (<tool_response> blokları); boşlukları korunur, beyne şablon biçimiyle girer"}),
     # ---- sunucudan istemciye
     "audio_out": Ev(S, ["tts", "turn"], dict(sys=U(), chunk=U(), sr=Int(1), pcm=Bytes(), words=WORDS_T(), hold=Bool()),
                     opt=dict(last=Opt(Bool())),

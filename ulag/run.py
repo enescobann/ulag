@@ -231,6 +231,8 @@ def run(a):
             with open(by, "w", encoding="utf-8") as f: f.write(blk)
             env_p2 = dict(env_p2, ULAG_HAFIZA_BLOK_YOLU=by); meta["hafiza_blok"] = dict(hb, n_karakter=len(blk))
         except Exception as e: meta["hafiza_blok"] = {"hata": repr(e)[:300]}
+    if getattr(a, "araclar", ""):                                          # S9 araç çağırma (23 Ara, bayrak; Asistan(araclar=...))
+        env_p2 = dict(env_p2, ULAG_ARACLAR_YOLU=os.path.abspath(a.araclar)); meta["araclar"] = os.path.abspath(a.araclar)
     p2_args = [PY, "-m", "ulag.server", "--sock", sock, "--out", out, "--profile", a.profile, "--n_sessions", str(len(scns)),
                "--yield_ms", str(a.yield_ms), "--yield_ops", a.yield_ops, "--piper_shrink", str(a.piper_shrink), "--out_sr", str(a.out_sr)]
     if a.W is not None: p2_args += ["--W", str(a.W)]
@@ -264,7 +266,9 @@ def run(a):
     if a.inject_out_ms: p3_args += ["--inject_out_ms", str(a.inject_out_ms)]
     if getattr(a, "p3_lazy", 0): p3_args += ["--lazy_last", "1"]            # G3 kararı (18 Kas): son token decode'dan önce yayımlanır
     if a.no_warmup: p3_args.append("--no_warmup")
-    if not getattr(a, "n_ctx", 0) and getattr(a, "hafiza_dizini", "") and getattr(a, "hafiza_blok", 0) and not a.mock: a.n_ctx = 8192   # 23 Ara kararı
+    if not getattr(a, "n_ctx", 0) and ((getattr(a, "hafiza_dizini", "") and getattr(a, "hafiza_blok", 0)) or getattr(a, "araclar", "")) and not a.mock:
+        a.n_ctx = 8192                                                     # 23 Ara kararı (hafıza bloğu; araç bloğu ~1.700 belirteç)
+    if getattr(a, "araclar", "") and not a.mock: p3_args += ["--araclar", os.path.abspath(a.araclar)]
     if getattr(a, "n_ctx", 0): p3_args += ["--n_ctx", str(a.n_ctx)]; meta["secenekler"]["n_ctx"] = a.n_ctx   # 23 Ara: hafıza bloğu için
     p1_args = [PY, "-m", "ulag_duzenek.fakesys", "multi", "--sock", sock, "--scn", scn_path, "--out", out, "--profile", a.profile,
                "--gap_s", str(a.gap_s)] + (["--part", a.part] if a.part else []) + (["--mock"] if a.mock_vad else [])
@@ -277,6 +281,7 @@ def run(a):
     if ws:
         p1_args = [PY, "-m", "ulag.ws_istemci", "--sock", sock, "--out", out, "--profile", a.profile, "--max_s", str(a.canli_max_s),
                    "--port", str(a.ws_port)]
+        if getattr(a, "araclar", ""): p1_args += ["--araclar", os.path.abspath(a.araclar)]          # S9: Realtime araç olayları (23 Ara)
         if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]
         meta["secenekler"].update(ws={"port": a.ws_port, "max_s": a.canli_max_s})
     elif metin:
@@ -360,6 +365,7 @@ def build_parser():
     ap.add_argument("--hafiza_blok", type=int, default=1, help="hafıza M2: kapanışta arka planda çıkarım, açılışta hafıza bloğu sistem istemine (0 kapalı; 23 Ara: varsayılan açık, --hafiza_dizini verilince etkin)")
     ap.add_argument("--n_ctx", type=int, default=0, help="beyin bağlam boyu (0: hafıza bloğu etkinse 8.192, değilse 4.096)")
     ap.add_argument("--hafiza_ham", type=int, default=800, help="hafıza M2: blokta son oturumların ham dökümü, belirteç bütçesi (23 Ara: 800; 0 = son birkaç mesaj)")
+    ap.add_argument("--araclar", default="", help="S9: araç tanımları (JSON, OpenAI biçimi); verilirse araç çağırma açık (yürütücü Asistan; 23 Ara)")
     ap.add_argument("--hafiza_dizini", default="", help="hafıza M1: kapanışta oturumun dökümü bu hafıza dizinine kaydedilir (boş: kaydedilmez; ölçüm düzeneği)")
     ap.add_argument("--canli_d_ek_ms", type=float, default=None, help="S0b 83: döngü gecikmesi düzeltmesi (ms; chirp ölçümü − PortAudio kestirimi). Verilmezse `ulag gecikme` kaydı")
     ap.add_argument("--canli_sifir_giris", type=int, default=0, choices=[0, 1], help="S8 kuru koşu: gerçek mikrofon yerine sıfır (oda sesi kaydedilmez)")

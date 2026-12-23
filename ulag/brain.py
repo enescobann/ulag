@@ -87,7 +87,7 @@ class Out:
 
 
 class Gen:
-    __slots__ = ("toks", "text", "eog", "ms_sample", "ms_decode", "ms_wall", "n_fffd", "pieces", "n_dec")
+    __slots__ = ("toks", "text", "eog", "ms_sample", "ms_decode", "ms_wall", "n_fffd", "pieces", "n_dec", "n_cagri")
 
 
 def _empty_out(K, emergency=False):
@@ -258,6 +258,50 @@ class BrainBase:
         g.ms_wall = 1000 * (time.perf_counter() - t0)
         return g
 
+    # ---------------------------------------------------------------- S9: araç çağırma (report/mimari/arac/PLAN.md §3)
+    def araclari_kur(self, gbnf, ornekleyici=None, max_cagri=300):
+        """Araç farkında üretimi aç (gbnf: ulag.arac.cagri_dilbilgisi(..., coklu=False); None: kapat). Açıkken execute('gen')
+        arac_gen'i kullanır: <tool_call> örneklenince çağrı gövdesi dilbilgisiyle ve düşük sıcaklıkla </tool_call>'a dek AYNI komutta
+        tamamlanır (gen parçası max_tok'u aşabilir; en çok max_cagri belirteç)."""
+        if gbnf is None: self.arac = None; return
+        from . import arac as A
+        if not self.dilbilgisi_var: raise RuntimeError("araç çağırma dilbilgisi ister (bs_grammar_set); `ulag kur` ile yeniden derleyin")
+        o = dict(A.CAGRI_ORNEKLEYICI, **(ornekleyici or {}))
+        self.arac = {"ac": self.tokenize(A.CAGRI_AC)[0], "kapa": self.tokenize(A.CAGRI_KAPA)[0], "gbnf": gbnf, "orn": o, "max_cagri": max_cagri}
+
+    def arac_gen(self, seq, max_tok, new=True, on_tok=None, seed=None):
+        """gen() + araç çağrısı (araclari_kur). Çağrıdan sonra yalnız EOG ya da yeni çağrı beklenir (şablon: çağrıdan SONRA metin yok);
+        4 belirteçte gelmezse üretim biter (eog = doğru sayılır). Dönüş: birleşik Gen (toks, text, eog, ms_sample, ms_decode, n_cagri)."""
+        A = self.arac; T = Gen(); T.toks, T.pieces, T.ms_sample, T.ms_decode, T.eog, T.n_cagri = [], [], [], [], False, 0
+        txt = []; t0 = time.perf_counter(); yeni = new; butce = max_tok; cagri_sonrasi = False
+
+        def ekle(g):
+            T.toks += g.toks; T.pieces += g.pieces; T.ms_sample += g.ms_sample; T.ms_decode += g.ms_decode; txt.append(g.text)
+
+        while True:
+            def cb(i, t, d):
+                r = None if on_tok is None else on_tok(i, t, d)
+                return False if t == A["ac"] else r
+            g = self.gen(seq, max(1, butce), seed=seed, new=yeni, on_tok=cb); yeni = False; ekle(g)
+            if g.eog: T.eog = True; break
+            if not g.toks or g.toks[-1] != A["ac"]:
+                if cagri_sonrasi: T.eog = True              # çağrıdan sonra konuşma: kesilir (zorla bitiş)
+                break
+            self.dilbilgisi(A["gbnf"], temp=A["orn"]["temperature"], top_p=A["orn"]["top_p"], presence=A["orn"].get("presence_penalty", 0.0))
+            try:
+                def cb2(i, t, d):
+                    if on_tok is not None: on_tok(i, t, d)
+                    return False if t == A["kapa"] else None
+                g2 = self.gen(seq, A["max_cagri"], mode=self.MOD_DILBILGISI, new=False, on_tok=cb2)
+            finally: self.dilbilgisi(None)
+            ekle(g2); T.n_cagri += 1
+            if g2.eog or not g2.toks or g2.toks[-1] != A["kapa"]: T.eog = True; break
+            cagri_sonrasi = True; butce = 4
+        if T.eog and not (T.toks and self.is_eog(T.toks[-1])): txt.append(self.flush_text(seq))
+        T.text = "".join(txt); T.n_fffd = T.text.count("\ufffd"); T.n_dec = len(T.toks) - int(bool(T.toks) and self.is_eog(T.toks[-1]))
+        T.ms_wall = 1000 * (time.perf_counter() - t0)
+        return T
+
     def flush_text(self, seq):
         """Cevap EOG'suz bittiyse (en çok token) çözücüde kalan yarım karakter: flush (U+FFFD olabilir) ve sıfırla."""
         s = self._dec[seq].flush(); self._dec[seq] = Utf8Stream(); return s
@@ -359,7 +403,10 @@ class BrainBase:
                 if emit is not None: emit("brain_tok", {"sys": sys, "seq": seq, "i": i, "text": d})
                 else: out.append(("brain_tok", {"sys": sys, "seq": seq, "i": i, "text": d}))
                 return None if on_tok is None else on_tok(i, tok, d)
-            g = self.gen(seq, b.get("max_tok") or b.get("n_tok") or 1, new=b.get("new", True), on_tok=cb, lazy_last=bool(getattr(self, "lazy_last", False)))
+            if getattr(self, "arac", None):              # S9: araç farkında üretim (bayrak: brain_p3 --araclar)
+                g = self.arac_gen(seq, b.get("max_tok") or b.get("n_tok") or 1, new=b.get("new", True), on_tok=cb); self._s2_last_gen = g
+            else:
+                g = self.gen(seq, b.get("max_tok") or b.get("n_tok") or 1, new=b.get("new", True), on_tok=cb, lazy_last=bool(getattr(self, "lazy_last", False)))
             body.update(n_tok=len(g.toks), first_tok=g.toks[0] if g.toks else None)
             self.last_exec = {"sample_ms": g.ms_sample, "decode_ms": g.ms_decode, "eog": g.eog, "n_dec": g.n_dec}
         elif op == "drop":
@@ -410,6 +457,14 @@ def _win_dll_yollari():
         try: os.add_dll_directory(d)
         except (OSError, AttributeError): pass
     os.environ["PATH"] = os.pathsep.join(dirs + [os.environ.get("PATH", "")])
+
+
+def dilbilgisi_dosyada(yol=None):
+    """Ara katman dosyası dilbilgisi işlevini (bs_grammar_set) taşıyor mu? Kitaplık yüklenmeden (CUDA yok), dışa aktarım adı aranır.
+    Eski derleme (Windows'un önceden derlenmiş DLL'i, `ulag kur`'u yeniden koşmamış kurulum) False; dosya yoksa None (hata yükleyicide)."""
+    yol = yol or LIB_PATH
+    if not os.path.isfile(yol): return None
+    with open(yol, "rb") as f: return b"bs_grammar_set" in f.read()
 
 
 def _load_lib():

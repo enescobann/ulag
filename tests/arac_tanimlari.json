@@ -1,0 +1,40 @@
+[
+ {"type": "function", "function": {"name": "alarm_kur", "description": "Belirli bir saatte çalacak alarm kurar.",
+  "parameters": {"type": "object", "properties": {
+    "zaman": {"type": "string", "description": "Alarmın çalacağı an, YYYY-AA-GGTSS:DD biçiminde (ör. 2026-12-24T07:30)"},
+    "etiket": {"type": "string", "description": "İsteğe bağlı kısa açıklama"}}, "required": ["zaman"]}}},
+ {"type": "function", "function": {"name": "zamanlayici_kur", "description": "Geri sayım zamanlayıcısı başlatır.",
+  "parameters": {"type": "object", "properties": {
+    "sure_saniye": {"type": "integer", "description": "Süre, saniye cinsinden"},
+    "etiket": {"type": "string", "description": "İsteğe bağlı kısa açıklama"}}, "required": ["sure_saniye"]}}},
+ {"type": "function", "function": {"name": "hatirlatici_ekle", "description": "Belirli bir zamanda kullanıcıya bir şeyi hatırlatır.",
+  "parameters": {"type": "object", "properties": {
+    "metin": {"type": "string", "description": "Hatırlatılacak şey, kısa"},
+    "zaman": {"type": "string", "description": "Hatırlatma anı, YYYY-AA-GGTSS:DD"}}, "required": ["metin", "zaman"]}}},
+ {"type": "function", "function": {"name": "hava_durumu", "description": "Bir şehrin hava durumunu ve tahminini getirir.",
+  "parameters": {"type": "object", "properties": {
+    "sehir": {"type": "string", "description": "Şehir adı; kullanıcı söylemediyse boş bırakılır (kayıtlı konum kullanılır)"},
+    "tarih": {"type": "string", "description": "YYYY-AA-GG; bugün için boş"}}, "required": []}}},
+ {"type": "function", "function": {"name": "muzik_cal", "description": "Şarkı, sanatçı, tür ya da çalma listesi çalar.",
+  "parameters": {"type": "object", "properties": {
+    "sorgu": {"type": "string", "description": "Çalınacak şey (sanatçı, şarkı, tür)"}}, "required": ["sorgu"]}}},
+ {"type": "function", "function": {"name": "ses_ayarla", "description": "Cihazın ses düzeyini ayarlar.",
+  "parameters": {"type": "object", "properties": {
+    "duzey": {"type": "integer", "description": "0–100 arası mutlak düzey"},
+    "degisim": {"type": "integer", "description": "Göreli değişim, ör. +10 ya da -20; duzey verilmediyse kullanılır"}}, "required": []}}},
+ {"type": "function", "function": {"name": "mesaj_gonder", "description": "Rehberdeki bir kişiye kısa mesaj gönderir.",
+  "parameters": {"type": "object", "properties": {
+    "kisi": {"type": "string", "description": "Rehberdeki ad ya da yakınlık (ör. annem)"},
+    "metin": {"type": "string", "description": "Gönderilecek mesaj"}}, "required": ["kisi", "metin"]}}},
+ {"type": "function", "function": {"name": "takvim_ekle", "description": "Takvime etkinlik ekler.",
+  "parameters": {"type": "object", "properties": {
+    "baslik": {"type": "string", "description": "Etkinliğin adı"},
+    "baslangic": {"type": "string", "description": "YYYY-AA-GGTSS:DD"},
+    "sure_dakika": {"type": "integer", "description": "İsteğe bağlı süre"}}, "required": ["baslik", "baslangic"]}}},
+ {"type": "function", "function": {"name": "hatirla", "description": "Kullanıcının kalıcı olarak hatırlanmasını açıkça istediği bir bilgiyi hafızaya yazar.",
+  "parameters": {"type": "object", "properties": {
+    "bilgi": {"type": "string", "description": "Hatırlanacak bilgi, üçüncü kişiyle kısa cümle"}}, "required": ["bilgi"]}}},
+ {"type": "function", "function": {"name": "unut", "description": "Kullanıcının unutulmasını istediği bir bilgiyi hafızadan siler.",
+  "parameters": {"type": "object", "properties": {
+    "konu": {"type": "string", "description": "Unutulacak bilginin konusu"}}, "required": ["konu"]}}}
+]
