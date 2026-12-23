@@ -48,6 +48,9 @@ class Asistan:
         self.n_ctx = int(n_ctx)                          # 0: kendiliğinden (hafıza bloğu açıksa 8.192, değilse 4.096)
         self.hafiza_blok, self.hafiza_ham = bool(hafiza_blok), int(hafiza_ham)   # M2: çıkarım + blok + ham döküm; 23 Ara kararıyla varsayılan AÇIK
         from .arac import AracKaydi                                        # S9 araç çağırma (23 Ara; arac/PLAN §3): modüler kayıt
+        if araclar is None and not mikrofon.startswith("dosya:"):         # 23 Ara (kullanıcı): varsayılan, gerçekten çalışan araçlar
+            from .araclar_varsayilan import VARSAYILAN
+            araclar = list(VARSAYILAN)
         self.araclar = araclar if isinstance(araclar, AracKaydi) else AracKaydi(araclar or ())
         self._arac_th = None; self._arac_i = 0; self._arac_suruyor = False; self._onay_bekleyen = set()
 
@@ -86,6 +89,13 @@ class Asistan:
         if self.n_ctx: cmd += ["--n_ctx", str(self.n_ctx)]
         if self.hafiza_dizini and not self.mikrofon.startswith("dosya:"):
             cmd += ["--hafiza_blok", str(int(self.hafiza_blok)), "--hafiza_ham", str(self.hafiza_ham)]
+        if len(self.araclar) and not self.mikrofon.startswith("dosya:"):
+            from .brain import dilbilgisi_dosyada
+            if dilbilgisi_dosyada() is False:                              # eski ara katman: araç çağrısı dilbilgisi yok → araçsız aç
+                print("ulag: uyarı: beyin ara katmanı eski (dilbilgisi yok); araçlar bu oturumda kapalı. Linux: `ulag kur` ile yeniden "
+                      "derleyin. Windows: araçlar bu sürümün önceden derlenmiş DLL'inde yok.", file=sys.stderr)
+                from .arac import AracKaydi
+                self.araclar = AracKaydi(())
         if len(self.araclar):                                              # S9: tanımlar dosyaya, yürütücüler bu süreçte kalır
             if self.mikrofon.startswith("dosya:"): raise AsistanHatasi("araç çağırma dosya mikrofonunda yok (yürütme yazılı söz yolundan)")
             self.araclar.yaz(self.cikti + ".araclar.json"); cmd += ["--araclar", self.cikti + ".araclar.json"]
@@ -118,9 +128,17 @@ class Asistan:
         """Aracı kaldır (çalışırken: sonraki baslat()'ta isteme yansır; o ana dek çağrılırsa 'böyle bir araç yok' döner)."""
         self.araclar.sil(ad)
 
+    def _duyur(self, olay):
+        """Kendiliğinden araç olayı (zamanlayıcı bitti): beyne araç sonucu olarak; asistan sıra boşalınca söyler."""
+        try: self._gonder("yaz " + json.dumps({"text": "<tool_response>\n" + json.dumps(olay, ensure_ascii=False) + "\n</tool_response>",
+                                                 "arac": True}, ensure_ascii=False))
+        except (OSError, AsistanHatasi): pass
+
     def _arac_baslat(self):
         import threading
         if not len(self.araclar) or self._arac_th is not None: return
+        from . import araclar_varsayilan as V
+        V.ZAMANLAYICI.duyurucu = self._duyur
         self._arac_th = threading.Thread(target=self._arac_isci, name="araclar", daemon=True); self._arac_th.start()
 
     def _arac_isci(self):
@@ -181,6 +199,10 @@ class Asistan:
     def durdur(self, timeout=60):
         """Temiz kapanış: canlıda istemciye 'dur' (sonra süreçler kendiliğinden çıkar). Süre aşılırsa yalnız kendi süreç grubumuza TERM."""
         if self.p is None: return None
+        try:
+            from . import araclar_varsayilan as V
+            V.ZAMANLAYICI.hepsini_durdur()
+        except Exception: pass
         if self.p.poll() is None and self.kontrol:
             try: self._gonder("dur")
             except (OSError, AsistanHatasi): pass       # denetim soketi yoksa da süreç ağacı aşağıda kapatılır (Windows sınaması Ö4)

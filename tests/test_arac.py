@@ -99,4 +99,11 @@ def _hava(sehir: str):
 
 KH = AR.AracKaydi([AR.arac(hizli=True)(_saat), _hava])
 assert [t["ulag"]["hiz"] for t in KH.tanimlar()] == ["hizli", "yavas"], KH.tanimlar(); n += 1
+# 7) varsayılan araçlar (23 Ara): gerçek, ağsız olanlar burada sınanır (ağ ve GPU: test_arac_varsayilan)
+from ulag import araclar_varsayilan as V
+KV = AR.AracKaydi(V.VARSAYILAN)
+hz = {t["function"]["name"] for t in KV.tanimlar() if (t.get("ulag") or {}).get("hiz") == "hizli"}
+assert hz == {"saat_tarih", "zamanlayici_kur", "zamanlayicilar", "zamanlayici_iptal", "hesapla"}, hz; n += 1
+assert KV.yurut({"ad": "hesapla", "arg": {"ifade": "12*37"}})["sonuc"] == 444 and "hata" in KV.yurut({"ad": "hesapla", "arg": {"ifade": "open('x')"}}); n += 1
+assert KV.yurut({"ad": "zamanlayici_kur", "arg": {"sure": "iki dakika"}})["sure"] == "2 dakika" and V.ZAMANLAYICI.iptal() == 1; n += 1
 print(f"test_arac: {n}/{n} geçti")

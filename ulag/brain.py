@@ -459,6 +459,14 @@ def _win_dll_yollari():
     os.environ["PATH"] = os.pathsep.join(dirs + [os.environ.get("PATH", "")])
 
 
+def dilbilgisi_dosyada(yol=None):
+    """Ara katman dosyası dilbilgisi işlevini (bs_grammar_set) taşıyor mu? Kitaplık yüklenmeden (CUDA yok), dışa aktarım adı aranır.
+    Eski derleme (Windows'un önceden derlenmiş DLL'i, `ulag kur`'u yeniden koşmamış kurulum) False; dosya yoksa None (hata yükleyicide)."""
+    yol = yol or LIB_PATH
+    if not os.path.isfile(yol): return None
+    with open(yol, "rb") as f: return b"bs_grammar_set" in f.read()
+
+
 def _load_lib():
     if _SI.WINDOWS:
         if not BACKEND_DIR or not os.path.isfile(os.path.join(BACKEND_DIR, "llama.dll")):
