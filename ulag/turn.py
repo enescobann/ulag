@@ -1463,6 +1463,7 @@ def _s5_refuse(s, ev):                             # KONUŞ-ERKEN + local{refuse
 #        DİNLE (ses sürüyorsa) ya da SESSİZLİK (a_sil = bölüt sonu; oradan S5 kuralı)
 #   KISIK / DURAKLADI-GEÇ + playback_pos{idle} (cevap bu arada bitti): G23 commit'i + bekletilen kelimeler yeni sıraya (G23b)
 # Durdurma sözcükleri (G18): dur, sus, bekle, bir saniye, bi saniye, hayır, yok, dinle, pardon. Yankı-metin süzgeci kapalı (§4.12).
+# 22 Ara: "GB dışı kelime" kararları s6_kes'ten: tek, araya girme sözcüğü olmayan kelime GB sayılır; akan çıktıda tek kelime flush'ı bekler.
 KI, DG = St.KISIK, St.DURAKLADI_GEC
 STOP_WORDS = frozenset(_nw(w) for w in ("dur", "sus", "bekle", "hayır", "yok", "dinle", "pardon"))
 STOP_PAIRS = frozenset({("bir", "saniye"), ("bi", "saniye")})
@@ -1477,6 +1478,22 @@ def s6_stop(words):
 def s6_non_gb(words):
     """GB sözlüğü dışında, boş olmayan kelime var mı (G16 / G21)."""
     return any(_nw(w) and _nw(w) not in GB_WORDS for w in words)
+
+
+# 22 Ara (S8 sınav 2: GB'de sürdürme 12/15; kayıplar "anladım"→"olmadım", "hı hı"→"ya", ara çıktı "anladı."): sistem konuşurken söylenen
+# TEK kelime, durdurma / araya girme sözcüğü değilse GB sayılır (kulak kısa onayları sık yanlış yazıyor). Süre sınırı zaten var: KISIK'ta
+# bölüt T_stop'tan, DURAKLADI-GEÇ'te g20_ms'den uzunsa bu yola hiç gelinmez (G21 ses kuralı). Akan çıktıda tek kelime için flush beklenir.
+ARAYA_WORDS = STOP_WORDS | frozenset(_nw(w) for w in ("ama", "neden", "niye", "nasıl", "ne", "yeter", "kes", "hop", "dakika", "saniye"))
+
+
+def s6_kes(words):
+    """Bekletilen kelimeler cevabı kesmeli mi (G16 / G18 / G21): durdurma sözcüğü, ya da GB dışı kelime — tek ve araya girme sözcüğü
+    olmayan bir kelime hariç (22 Ara)."""
+    if s6_stop(words): return True
+    dolu = [w for w in words if _nw(w)]; dis = [w for w in dolu if _nw(w) not in GB_WORDS]
+    if not dis: return False
+    if len(dolu) == 1 and _nw(dis[0]) not in ARAYA_WORDS: return False
+    return True
 
 
 def _s6_heard(s):
@@ -1606,7 +1623,7 @@ def _s6_words(s, ev):                              # KISIK / DURAKLADI-GEÇ + as
     if b.get("tokens_new") or wf: s = dc.replace(s, last_tok_a=ev["a"])
     s1 = _s6_add(s, wf); ws = [w for _, w in s1.b_words]
     if s6_stop(ws): return _s6_yield(s1, ev["a"], f"s6 G18: durdurma sözcüğü ({' '.join(ws)[:80]})", "G18")
-    if s.st == DG and s6_non_gb(ws): return _s6_yield(s1, ev["a"], f"s6 G21: GB dışı kelime ({' '.join(ws)[:80]})")
+    if s.st == DG and s6_kes(ws): return _s6_yield(s1, ev["a"], f"s6 G21: GB dışı kelime ({' '.join(ws)[:80]})")
     return s1, []
 
 
@@ -1615,9 +1632,9 @@ def _s6_flush(s, ev):                              # KISIK / DURAKLADI-GEÇ + ea
     if b["kind"] != "vad_end" or s.bseg_end is None or s.b_flushed: return s, []
     s1 = dc.replace(_s6_add(s, [(int(i), w) for i, w in b["words"]]), b_flushed=True); ws = [w for _, w in s1.b_words]
     if s6_stop(ws): return _s6_yield(s1, ev["a"], f"s6 G18: durdurma sözcüğü ({' '.join(ws)[:80]})", "G18")
-    if s6_non_gb(ws):
+    if s6_kes(ws):
         return _s6_yield(s1, ev["a"], f"s6 {'G16' if s.st == KI else 'G21'}: GB dışı kelime ({' '.join(ws)[:80]})", "G16" if s.st == KI else "G21")
-    why = "kelime yok" if not ws else f"yalnız GB ({' '.join(ws)[:60]})"
+    why = "kelime yok" if not ws else (f"yalnız GB ({' '.join(ws)[:60]})" if not s6_non_gb(ws) else f"tek kelime, GB sayıldı ({' '.join(ws)[:60]})")
     if s.st == KI: return _s6_unduck(s1, ev["a"], "G16", f"s6 G16: kısa bölüt, {why}")
     return _s6_resume(s1, ev["a"], "G20", f"s6 G20: {why}")
 
@@ -1627,7 +1644,7 @@ def _s6_ki_tick(s, ev):                            # KISIK + tick: canlılık (T
     if c or s1.st != KI: return s1, c
     a = s1.a_now; P = s1.pol; ws = [w for _, w in s1.b_words]
     if not s1.vad_on and s1.bseg_end is not None and not s1.b_flushed and a - s1.bseg_end >= P.g16_wait_ms * MS:
-        if s6_stop(ws) or s6_non_gb(ws): return _s6_yield(s1, a, f"s6 G16: flush {P.g16_wait_ms} ms'de gelmedi, GB dışı kelime", "G16")
+        if s6_kes(ws): return _s6_yield(s1, a, f"s6 G16: flush {P.g16_wait_ms} ms'de gelmedi, GB dışı kelime", "G16")
         return _s6_unduck(s1, a, "G16", f"s6 G16: flush {P.g16_wait_ms} ms'de gelmedi, kelime yok ya da yalnız GB")
     if s1.duck_a is not None and a - s1.duck_a >= P.g19_ms * MS:
         return _s6_unduck(s1, a, "G19", f"s6 G19: {P.g19_ms} ms kısık, karar yok")
@@ -1655,7 +1672,7 @@ def _s6_dg_tick(s, ev):                            # DURAKLADI-GEÇ + tick: G21 
         return _s6_yield(s, a, f"s6 G21: ses {P.g20_ms} ms'yi aştı")
     if not s.vad_on and s.bseg_end is not None and not s.b_flushed and a - s.bseg_end >= P.g22_ms * MS:
         ws = [w for _, w in s.b_words]
-        if s6_stop(ws) or s6_non_gb(ws): return _s6_yield(s, a, "s6 G21: flush gelmedi, GB dışı kelime")
+        if s6_kes(ws): return _s6_yield(s, a, "s6 G21: flush gelmedi, GB dışı kelime")
         return _s6_resume(s, a, "G22", f"s6 G22: ses bitti, {P.g22_ms} ms kelime yok")
     ref = s.pause_a if s.pause_a is not None else max([x for x in (s.o_play, s.o_seen, s.duck_a) if x is not None], default=None)
     if ref is None or a - ref > P.live_ms * MS:
