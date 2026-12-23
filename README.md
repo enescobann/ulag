@@ -174,8 +174,10 @@ silinir. Beynin bağlamı uzun sohbetlerde kırpılsa da döküm oturumun tamam�
 - **Oturum başı bloğu.** Sonraki oturumda bu bilgiler, genel özet ve son oturumların ham dökümünden bir kesit (varsayılan 800 token)
   sistem istemine eklenir. Bu yüzden bağlam 8.192 token'dır (ekran kartında ~130 MiB fazla). Konuşma sırasında hız değişmez;
   açılış ~1 s uzar.
-- **Unutma.** Kullanıcı "bunu unut" derse ilgili bilgi hafızadan silinir ve dökümden de çıkarılır. Dil modeli o oturumun bağlamından
-  bilgiyi silemez; asistan o oturumda konuyu tekrar açmaz.
+- **Unutma.** Kullanıcı "bunu unut" derse ilgili bilgi hafızadan silinir ve dökümden de çıkarılır; bu, oturum kapanırken modelsiz ve
+  anında yapılır. Dil modeli o oturumun bağlamından bilgiyi silemez; asistan o oturumda konuyu tekrar açmaz.
+- **Açılış beklemez.** Kapanıştan hemen sonra yeniden açılınca süren çıkarım durdurulur; o oturum bir sonraki kapanışta çıkarılır
+  (bu arada bilgileri blokta yok, ham dökümde var).
 - Çıkarımı ve bloğu kapatmak için `Asistan(hafiza_blok=False)`; dökümler yine kaydedilir. Hafızayı tümden kapatmak için `--hafiza kapali`.
 - Eski bir kurulumdan yükseltiyorsanız `ulag kur`'u yeniden çalıştırın: beyin ara katmanı dilbilgisi desteğiyle yeniden derlenir.
   Eski ara katmanla çıkarım yapılmaz, dökümler kaydedilmeye devam eder. Windows'un önceden derlenmiş ara katmanında dilbilgisi

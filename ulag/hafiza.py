@@ -32,6 +32,12 @@ def _satirlar(yol):
     except OSError: return []
 
 
+def _json_yaz(yol, veri):
+    """Atomik yazım (yarıda kesilen çıkarım süreci yarım dosya bırakmasın; 23 Ara açılışta çıkarım durdurulabiliyor)."""
+    with open(yol + ".tmp", "w", encoding="utf-8") as f: json.dump(veri, f, ensure_ascii=False, indent=1)
+    os.replace(yol + ".tmp", yol)
+
+
 def _satirlari_yaz(yol, satirlar):
     with open(yol + ".tmp", "w", encoding="utf-8") as f:
         for s in satirlar: f.write(json.dumps(s, ensure_ascii=False) + "\n")
@@ -76,6 +82,7 @@ def kaydet(mesajlar, baslangic, bitis=None, d=None, simdi=None):
     with open(os.path.join(d, "oturumlar.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps(satir, ensure_ascii=False) + "\n")
     _gunluk(d, "oturum_ekle", id=oid, n_mesaj=len(ms))
     temizle(simdi=simdi, d=d)
+    unutmayi_uygula(oid, d)                         # 23 Ara: "bunu unut" kapanışta, modelsiz ve anında (açılış çıkarımı beklemesin)
     return oid
 
 
@@ -299,13 +306,14 @@ def _yedekle(d):
         elif os.path.exists(os.path.join(y, f)): os.remove(os.path.join(y, f))
 
 
-def uygula(oid, cikti, d=None):
+def uygula(oid, cikti, d=None, isaretle=True):
     """Çıkarımın JSON çıktısını hafızaya uygula. İki biçim:
     - v3 (CIKARIM_SEMASI): "bilgiler" [{tur, anahtar, deger}] → aynı anahtarlı kayıt (önce aynı tür, sonra herhangi) güncellenir,
       yoksa eklenir; "unutulanlar" [konu] → anahtarı ya da değeri konuyu içeren kayıtlar silinir.
     - işlem listesi "kayitlar" [{islem ekle/guncelle/sil, id, ...}] (elle düzeltme ve araçlar için): bilinmeyen id atlanır;
       aynı tür ve anahtarda kayıt varsa 'ekle' güncellemeye döner.
     Unutma isteği (modelden bağımsız) çıktı bozuk olsa da uygulanır; bozuk çıktıda sonra ValueError.
+    isaretle=False: oturum "çıkarımı yapıldı" sayılmaz (kapanışta yalnız unutma: unutmayi_uygula).
     Boş anahtar ya da değer atlanır. Dönüş: {"ekle": n, "guncelle": n, "sil": n, "atla": n[, "dokum_sil": n]}."""
     d = d or dizin(); _yedekle(d)
     ds, silinen = _unutma_isteklerini_sil(d, oid)       # önce: kök silme isteği yok ederse gösterme kuralı ("bunu unut") çalışmaz
@@ -353,13 +361,20 @@ def uygula(oid, cikti, d=None):
     yo = os.path.join(d, "genel_ozet.md")
     if not go and kok and os.path.exists(yo): go = _ozet_suz(open(yo, encoding="utf-8").read().strip(), kok)
     if go:
-        with open(os.path.join(d, "genel_ozet.md"), "w", encoding="utf-8") as f: f.write(go + "\n")
+        with open(yo + ".tmp", "w", encoding="utf-8") as f: f.write(go + "\n")
+        os.replace(yo + ".tmp", yo)
     oy = os.path.join(d, "oturumlar.jsonl")
-    _satirlari_yaz(oy, [dict(o, ozet=_ozet_suz((cikti.get("son_is_ozeti") or "").strip(), kok) or None, cikarim=bozuk is None) if o.get("id") == oid
+    _satirlari_yaz(oy, [dict(o, ozet=_ozet_suz((cikti.get("son_is_ozeti") or "").strip(), kok) or None, cikarim=bozuk is None) if o.get("id") == oid and isaretle
                         else dict(o, ozet=_ozet_suz(o["ozet"], kok) or None) if o.get("ozet") and kok else o for o in _satirlar(oy)])
-    _gunluk(d, "cikarim", id=oid, **say)
+    _gunluk(d, "cikarim" if isaretle else "unutma", id=oid, **say)
     if bozuk is not None: raise bozuk
     return say
+
+
+def unutmayi_uygula(oid, d=None):
+    """Modelden bağımsız unutma (istek ve önceki mesaj dökümden, konusu kayıt / özet / öteki dökümlerden) çıkarımı beklemeden; oturum
+    bekleyen kalır. Tekrar çağrılabilir (ikinci çağrıda silinecek bir şey kalmaz). Dönüş: uygula() sayımı."""
+    return uygula(oid, {}, d, isaretle=False)
 
 
 UNUTMA_ISTEGI = re.compile(r"\b(unut(ur musun|abilir misin|man[ıi]|mas[ıi]n[ıi]|sun|un)?|hat[ıi]rlama|ak[ıi]l[ıi]nda tutma|kaydetme|not alma)\b"
@@ -404,8 +419,7 @@ def _unutma_isteklerini_sil(d, oid):
             continue
         if atla and m.get("role") == "assistant": atla = False; continue
         atla = False; kal.append(m)
-    if len(kal) != len(ms):
-        with open(y, "w", encoding="utf-8") as f: json.dump(kal, f, ensure_ascii=False, indent=1)
+    if len(kal) != len(ms): _json_yaz(y, kal)
     return len(ms) - len(kal), silinen
 
 
@@ -418,8 +432,7 @@ def _dokumden_sil(d, kok):
         if not os.path.exists(y): continue
         ms = json.load(open(y, encoding="utf-8")); kal = [m for m in ms if not _unutulan_mi(m.get("content", ""), kok)]
         if len(kal) != len(ms):
-            n += len(ms) - len(kal)
-            with open(y, "w", encoding="utf-8") as f: json.dump(kal, f, ensure_ascii=False, indent=1)
+            n += len(ms) - len(kal); _json_yaz(y, kal)
     return n
 
 
@@ -485,7 +498,7 @@ def cikar(oid, d=None, beyin=None, tohum=2000, max_tok=1200, tarih=None):
     finally:
         if kendi: beyin.close()
     bilgi = {"ms": round(1000 * (time.perf_counter() - t0)), "istem_tok": len(toks), "cikti_tok": len(g.toks), "deneme": deneme + 1, "cikti": cikti}
-    return uygula(oid, cikti, d), bilgi
+    with _sonlandirma_ertele(): return uygula(oid, cikti, d), bilgi
 
 
 def bekleyenler(d=None):
@@ -513,8 +526,10 @@ KILIT = ".cikarim.pid"                                   # arka plan çıkarım�
 
 
 def _canli(pid):
-    try: os.kill(pid, 0); return True
+    try: os.kill(pid, 0)
     except (OSError, ValueError): return False
+    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"     # bitmiş ama toplanmamış (zombi) = canlı değil
+    except (OSError, IndexError): return True
 
 
 def cikarim_suruyor(d=None):
@@ -537,16 +552,51 @@ def arka_planda_cikar(d=None, python=None):
     return p.pid
 
 
-def blok_hazirla(d=None, ham_butce=0, bekle_s=90, python=None):
-    """Oturum açılırken: süren arka plan çıkarımını bekle (en çok bekle_s), bekleyen oturum kaldıysa çıkarımı şimdi yap (ayrı süreçte;
-    CUDA bağlamı çağıranda kalmasın), sonra blok(). Dönüş: (blok metni, bilgi)."""
-    import subprocess, sys
+class _sonlandirma_ertele:
+    """Hafıza dosyaları yazılırken SIGTERM ertelenir (açılış çıkarımı durdurursa yazım yarıda kalmasın); yalnız ana iş parçacığında."""
+    def __enter__(self):
+        import signal, threading
+        self.eski = None; self.gelen = False
+        if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+            self.eski = signal.signal(signal.SIGTERM, lambda *_: setattr(self, "gelen", True))
+    def __exit__(self, *_):
+        import signal
+        if self.eski is not None:
+            signal.signal(signal.SIGTERM, self.eski)
+            if self.gelen: os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _cikarim_sureci_mi(pid):
+    """pid gerçekten bizim çıkarım sürecimiz mi (kilit dosyasındaki pid başka bir sürece geçmiş olabilir)? /proc yoksa bilinemez: False."""
+    try: arg = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except OSError: return False
+    return b"hafiza" in arg and b"cikar" in arg and any(b"ulag" in x for x in arg)
+
+
+def cikarimi_durdur(d=None, bekle_s=3.0):
+    """Süren arka plan çıkarımını durdur (oturumlar bekleyen kalır, sonraki kapanışta yeniden çıkarılır). Dönüş: durdurulan pid ya da None."""
+    import signal
+    d = d or dizin()
+    try: pid = int(open(os.path.join(d, KILIT)).read().strip())
+    except (OSError, ValueError): return None
+    if not _canli(pid) or not _cikarim_sureci_mi(pid): return None
+    try: os.kill(pid, signal.SIGTERM)
+    except OSError: return None
+    t0 = time.time()
+    while _canli(pid) and time.time() - t0 < bekle_s: time.sleep(0.05)     # GPU belleği bırakılsın
+    return pid
+
+
+def blok_hazirla(d=None, ham_butce=0, python=None):
+    """Oturum açılırken: beklemeden blok() (23 Ara, kullanıcı: "mesaj silme 13sn cooldown ekleyecekse hiç olmasın daha iyi").
+    - Süren arka plan çıkarımı durdurulur (GPU canlı oturumla paylaşılmasın); oturumları sonraki kapanışta yeniden çıkarılır.
+    - Çıkarımı bekleyen oturumlara modelsiz unutma uygulanır (kapanışta zaten yapıldı; eski sürümle kaydedilenler için).
+    - Bekleyen oturumların bilgisi blokta yok; ham döküm (ham_butce) son oturumları içerir.
+    Dönüş: (blok metni, bilgi)."""
     d = d or dizin(); t0 = time.time(); bilgi = {}
-    while cikarim_suruyor(d) and time.time() - t0 < bekle_s: time.sleep(0.5)
-    bilgi["bekleme_s"] = round(time.time() - t0, 1)
-    if bekleyenler(d):
-        t1 = time.time()
-        r = subprocess.run([python or sys.executable, "-m", "ulag", "hafiza", "cikar", "--dizin", d], capture_output=True, text=True, timeout=600,
-                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        bilgi.update(cikarim_s=round(time.time() - t1, 1), cikarim_rc=r.returncode, cikarim_cikti=(r.stdout + r.stderr)[-500:])
+    pid = cikarimi_durdur(d)
+    if pid: bilgi["durdurulan_cikarim"] = pid
+    bek = bekleyenler(d)
+    for oid in bek: unutmayi_uygula(oid, d)
+    bilgi.update(bekleyen=len(bek), hazirlik_s=round(time.time() - t0, 2))
     return blok(d, ham_butce=ham_butce), bilgi

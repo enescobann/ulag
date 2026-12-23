@@ -77,11 +77,12 @@ def main():
         h = H.goster(d); assert [k["id"] for k in h["kisilik"]] == ["h1", "h2"] and h["oturumlar"][0]["ozet"] == "Kahve ve şehir konuşuldu."; n += 1
         assert "[tercih] kahve: şekersiz içiyor" in H.cikarim_istemi(o1, d)[1]["content"]; n += 1          # sonraki çıkarım eski kayıtları görür
         o2 = H.kaydet([m("user", "İzmir'e taşındım. Kahve konusunu unut.")], t2, d=d, simdi=t2)
+        assert H.dokum(o2, d) == [] and H.bekleyenler(d) == [o2]; n += 1          # 23 Ara: unutma isteği kapanışta (kaydet) dökümden çıkar
         say = H.uygula(o2, {"kayitlar": [{"islem": "guncelle", "id": "h2", "tur": "kisilik", "anahtar": "şehir", "deger": "İzmir'de yaşıyor"},
                                          {"islem": "sil", "id": "h1", "tur": "tercih", "anahtar": "kahve", "deger": ""},
                                          {"islem": "ekle", "id": "", "tur": "kisilik", "anahtar": "Şehir", "deger": "İzmir"}],
                             "son_is_ozeti": "Taşınma konuşuldu.", "genel_ozet": ""}, d)
-        assert say == {"ekle": 0, "guncelle": 2, "sil": 1, "atla": 0, "dokum_sil": 1}, say; n += 1   # 'ekle' güncellemeye döner; unutma isteği dökümden çıkar
+        assert say == {"ekle": 0, "guncelle": 2, "sil": 1, "atla": 0}, say; n += 1   # 'ekle' güncellemeye döner (unutma isteği kaydet'te silindi)
         h = H.goster(d); assert h["kisilik"] == [dict(h["kisilik"][0], deger="İzmir")] and h["genel_ozet"] == "Ankara'da yaşayan biri."; n += 1   # boş genel özet eskisini korur
         assert [json.loads(l)["id"] for l in open(os.path.join(d, "onceki", "kisilik.jsonl"), encoding="utf-8")] == ["h1", "h2"]; n += 1   # bir adım geri
         b = H.blok(d, simdi=t2 + 3 * 86400)
@@ -115,8 +116,9 @@ def main():
         t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1)); t2 = time.mktime((2026, 12, 3, 10, 0, 0, 0, 0, -1))
         o1 = H.kaydet([m("user", "Doçentlik başvurum reddedildi."), m("assistant", "Üzüldüm."), m("user", "Kahveyi şekersiz içerim.")], t1, d=d, simdi=t1)
         o2 = H.kaydet([m("user", "Doçentlik başvurusu reddi konusunu unut."), m("assistant", "Tamam.")], t2, d=d, simdi=t2)
+        assert [x["content"] for x in H.dokum(o1, d)] == ["Üzüldüm.", "Kahveyi şekersiz içerim."] and H.dokum(o2, d) == []; n += 1   # kapanışta, modelsiz
         say = H.uygula(o2, {"bilgiler": [], "unutulanlar": ["doçentlik başvurusunun reddi"], "son_is_ozeti": "Unutma istendi.", "genel_ozet": ""}, d)
-        assert say.get("dokum_sil") == 3 and [x["content"] for x in H.dokum(o1, d)] == ["Üzüldüm.", "Kahveyi şekersiz içerim."], (say, H.dokum(o1, d)); n += 1
+        assert "dokum_sil" not in say and [x["content"] for x in H.dokum(o1, d)] == ["Üzüldüm.", "Kahveyi şekersiz içerim."], (say, H.dokum(o1, d)); n += 1
         b = H.blok(d, simdi=t2 + 86400, ham_butce=500)
         assert "Önceki konuşmalardan" in b and "şekersiz" in b and "doçent" not in b.lower() and "Son oturumun son mesajları" not in b, b; n += 1
     with tempfile.TemporaryDirectory() as d:          # M2 ürüne bağlama (23 Ara): bekleyenler, kilit, blok_hazirla, sistem istemi
@@ -130,8 +132,15 @@ def main():
         assert H.cikarim_suruyor(d); n += 1
         with open(os.path.join(d, H.KILIT), "w") as f: f.write("999999999")
         assert not H.cikarim_suruyor(d); n += 1
-        blk, bilgi = H.blok_hazirla(d, bekle_s=1)
-        assert "öğretmen" in blk and "cikarim_s" not in bilgi, (blk, bilgi); n += 1
+        blk, bilgi = H.blok_hazirla(d)
+        assert "öğretmen" in blk and bilgi.get("bekleyen") == 0 and "durdurulan_cikarim" not in bilgi, (blk, bilgi); n += 1
+        with open(os.path.join(d, H.KILIT), "w") as f: f.write(str(os.getpid()))   # kilitteki pid çıkarım süreci değilse dokunulmaz
+        assert H.cikarimi_durdur(d) is None and H.cikarim_suruyor(d); n += 1
+        import subprocess
+        c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "ulag", "hafiza", "cikar"])
+        with open(os.path.join(d, H.KILIT), "w") as f: f.write(str(c.pid))
+        t0 = time.time(); blk, bilgi = H.blok_hazirla(d)                          # açılış beklemez: süren çıkarım durdurulur
+        assert bilgi.get("durdurulan_cikarim") == c.pid and c.wait(2) is not None and time.time() - t0 < 2, bilgi; n += 1
         from ulag import server as SV
         nm0, t0_, h0 = SV.sys_prompt()
         by = os.path.join(d, "blok.txt"); open(by, "w", encoding="utf-8").write(blk)
@@ -147,6 +156,8 @@ def main():
         o1 = H.kaydet([m("user", "Maaşım düşük."), m("assistant", "Anladım."), m("user", "Bunu unut."), m("assistant", "Tamam."),
                        m("user", "Kahveyi şekersiz içerim.")], t1, d=d, simdi=t1)
         from ulag import brain as BR
+        assert H.bekleyenler(d) == [o1] and [x["content"] for x in H.dokum(o1, d)] == ["Kahveyi şekersiz içerim."], H.dokum(o1, d); n += 1  # unutma kapanışta, çıkarımsız
+        assert H.unutmayi_uygula(o1, d).get("dokum_sil") is None and H.bekleyenler(d) == [o1]; n += 1     # tekrar: silinecek şey yok, bekleyen kalır
         class _Eski: pass
         eski_yukle = BR._load_lib; BR._load_lib = lambda: _Eski()
         try: r = H.cikar_bekleyenler(d)
