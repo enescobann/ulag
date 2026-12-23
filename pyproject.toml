@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ulag"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "Türkçe çift yönlü sesli asistan: sözü kesmeyen, araya girilebilen, konuşurken dinleyen (tek dizüstü, 8 GB GPU)"
 readme = "README.md"
 license = "Apache-2.0"

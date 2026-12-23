@@ -1,10 +1,10 @@
-"""ulag/oturum.py — sunucu oturum çekirdeği (S10 kod ayrımı, 28 Kas 2026; önceden ulag/fakesys.py içindeydi, kod değişmedi).
+"""ulag/oturum.py — sunucu oturum çekirdeği (S10 kod ayrımı, 28 Kas 2026; önceden ulag_duzenek/fakesys.py içindeydi, kod değişmedi).
 
   TurnHost      P2 çekirdeği, taşımadan bağımsız: Router + TurnInbox(turn.step) + değişmez denetimi + kayıt + 32 ms tik; hata yolunda
-                "şüphedeysen sus". Canlı sunucu (ulag.server) ve sanal saat düzeneği (ulag.fakesys.Sim) aynı sınıfı kullanır.
+                "şüphedeysen sus". Canlı sunucu (ulag.server) ve sanal saat düzeneği (ulag_duzenek.fakesys.Sim) aynı sınıfı kullanır.
   MicSink       alınan audio çerçevelerini diske (mic.wav) akıtır
   PROFILE_CLIENT, vad_cfg, code_hashes, sess_name   istemci profil seçenekleri, hello.cfg, kaydı üreten kodun kimliği, oturum adı
-Ayrıntılı notlar ulag/fakesys.py başlığında (tarihçe). torch içe aktarmaz.
+Ayrıntılı notlar ulag_duzenek/fakesys.py başlığında (tarihçe). torch içe aktarmaz.
 """
 import dataclasses as dc, hashlib, os, traceback, wave
 import numpy as np

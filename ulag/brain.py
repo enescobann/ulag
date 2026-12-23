@@ -1,6 +1,6 @@
 """ulag/brain.py — beyin ara katmanı (MIMARI §3.2, §4.3 adım 3, §4.11). P3 süreci; torch İÇE AKTARMAZ (ctypes + numpy).
 
-Motordan bağımsız arayüz BrainBase'de (LlamaBrain burada, HFBrain ulag/brain_hf.py'de; ikisi aynı sınıftan türer, aynı imzalar):
+Motordan bağımsız arayüz BrainBase'de (LlamaBrain burada, HFBrain ulag_duzenek/brain_hf.py'de; ikisi aynı sınıftan türer, aynı imzalar):
   tokenize(text, special=True) → [tok]            bayt düzeyli BPE; özel token'lar (<|im_end|> …) metinden ayrıştırılır
   append(seq, toks)          → Out                  seq'e yazar; son konumda logit istatistiği (P_son, ilk K)
   fork(src=0, dst=1)         → ms                   llama_memory_seq_cp (kv_unified: KV hücreleri paylaşılır, kopya yok)
@@ -457,6 +457,8 @@ def _imzalar(lib):
     }
     for k, (r, a) in sig.items():
         f = getattr(lib, k); f.restype = r; f.argtypes = a
+    if hasattr(lib, "bs_grammar_set"):         # S9 (23 Ara): araç çağrısı dilbilgisi; eski derlenmiş ara katmanda yok (araçlar kapalı kalır)
+        lib.bs_grammar_set.restype = C.c_int; lib.bs_grammar_set.argtypes = [vp, C.c_char_p, f32, f32, f32]
     return lib
 
 
@@ -588,6 +590,19 @@ class LlamaBrain(BrainBase):
         if self.cur_seq == seq: self.cur_seq = None
 
     def _sampler_reset(self, seed): self.lib.bs_sampler_reset(self.h, seed)
+
+    MOD_DILBILGISI = 3
+
+    @property
+    def dilbilgisi_var(self): return hasattr(self.lib, "bs_grammar_set")
+
+    def dilbilgisi(self, gbnf, temp=0.2, top_p=0.9, presence=0.0, seed=None):
+        """S9: dilbilgisi kur (None: kaldır). Sonra gen(..., mode=MOD_DILBILGISI). Durum her kurulumda sıfırdan. presence: son 64 belirteçte
+        görülene ceza (llama-server'ın presence_penalty'si, repeat_last_n 64). seed verilirse örnekleyici o tohumla sıfırlanır (önce)."""
+        if not self.dilbilgisi_var: raise RuntimeError("bu ara katman derlemesinde dilbilgisi yok (bs_grammar_set); `ulag kur` ile yeniden derleyin")
+        if seed is not None: self._sampler_reset(seed)
+        rc = self.lib.bs_grammar_set(self.h, gbnf.encode() if gbnf else None, temp, top_p, presence)
+        if rc != 0: raise ValueError("dilbilgisi ayrıştırılamadı:\n" + self.log()[-2000:])
 
     def _has_pending(self, seq): return self.cur_seq == seq or seq in self.saved
 

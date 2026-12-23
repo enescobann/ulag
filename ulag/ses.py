@@ -1,11 +1,11 @@
-"""ulag/ses.py — çekirdek ses yolu (S10 kod ayrımı, 28 Kas 2026; önceden ulag/filemic.py içindeydi, kod değişmedi).
+"""ulag/ses.py — çekirdek ses yolu (S10 kod ayrımı, 28 Kas 2026; önceden ulag_duzenek/filemic.py içindeydi, kod değişmedi).
 
   SR / BLOCK / FRAME             16 kHz, 10 ms blok (160 örnek), 20 ms audio çerçevesi (320 örnek)
   load_wav / write_wav           16 kHz int16 mono G/Ç
   Player                         çıkış zaman çizgisi (tutma, örnek hizalı çalma, başlama koruması, kısma/duraklatma); canlı istemci
-                                 (ulag.client) ve dosya mikrofonu düzeneği (ulag.filemic) aynı sınıfı kullanır
+                                 (ulag.client) ve dosya mikrofonu düzeneği (ulag_duzenek.filemic) aynı sınıfı kullanır
   ClientDSP                      blok → StreamVAD → vad olayları + 20 ms audio olayları
-Ayrıntılı davranış notları ulag/filemic.py başlığında (tarihçe). torch içe aktarmaz.
+Ayrıntılı davranış notları ulag_duzenek/filemic.py başlığında (tarihçe). torch içe aktarmaz.
 """
 import threading, time, wave
 import numpy as np

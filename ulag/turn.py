@@ -1027,7 +1027,7 @@ def s3_take_due(s, a_now):
 
 # ================================================================ S4: erken pencere, onarım ve birleştirme (MIMARI §7 S4, §4.6 G6, G11–G14, §4.10)
 # s4 = s3 + KONUŞ-ERKEN. Play'den sonraki E ms (policy.E) boyunca istemci, kullanıcı sesi başlayınca sunucuyu beklemeden duraklatır ve
-# local{pause, early} yollar (istemci yarısı ulag/filemic.py Player, fakesys PROFILE_CLIENT['s4']: koruma ve erken duraklatma açık).
+# local{pause, early} yollar (istemci yarısı ulag_duzenek/filemic.py Player, fakesys PROFILE_CLIENT['s4']: koruma ve erken duraklatma açık).
 #   G6e  SESSİZLİK + tick (S3'ün G6h şartları)             take (ya da G13a'dan sonra replay) + play → KONUŞ-ERKEN; e_until = o_play + E
 #   G11  KONUŞ-ERKEN (ve geç gelirse KONUŞ) + local{pause, early}   → DURAKLADI-ERKEN; pause_a, o_from (pcm konumu); pompa durur
 #   G12  KONUŞ-ERKEN / DURAKLADI-ERKEN + asr_chunk'ta kuyruk dışı, GB sözlüğünde olmayan ≥1 yeni tam kelime

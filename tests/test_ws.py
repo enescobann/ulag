@@ -64,7 +64,7 @@ def main():
     n = 0
     assert origin_izinli(None) and origin_izinli("http://localhost:3000") and origin_izinli("null"); n += 1
     assert not origin_izinli("https://kotu.example") and not origin_izinli("http://localhost.kotu.com"); n += 1
-    a = Asistan(paket=PAKET or None, mikrofon="ws", port=PORT, cikti=cikti); t0 = time.monotonic(); a.baslat(); t_hazir = time.monotonic() - t0
+    a = Asistan(paket=PAKET or None, mikrofon="ws", port=PORT, cikti=cikti, hafiza=False); t0 = time.monotonic(); a.baslat(); t_hazir = time.monotonic() - t0
     try:
         yol = anahtar_yolu()
         if os.name == "nt": assert os.path.getsize(yol) > 20                      # Windows: chmod etkisiz; profil ACL'si korur (T6)

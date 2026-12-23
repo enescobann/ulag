@@ -1,4 +1,4 @@
-"""S0b canlı ses cihazı (MIMARI §7 S0b, 26 Kas): FileMic'in (ulag/filemic.py) gerçek mikrofon + hoparlör karşılığı, aynı arayüzle.
+"""S0b canlı ses cihazı (MIMARI §7 S0b, 26 Kas): FileMic'in (ulag_duzenek/filemic.py) gerçek mikrofon + hoparlör karşılığı, aynı arayüzle.
 
   LiveMic(on_block, player, ...)   PortAudio (sounddevice) çift yönlü akış, cihazda 48 kHz / 10 ms (480 örnek), mono.
       Geri çağırma (PortAudio iş parçacığı) yalnız kopyalar: gelen 480 örneği kuyruğa koyar, giden 480 örneği çıkış FIFO'sundan alır

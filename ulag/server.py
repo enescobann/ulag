@@ -2,7 +2,7 @@
 modeller süreç başına bir kez yüklenir.
 
 İçerik (S1 76 c3 düzeninin ürünleşmiş hâli; 76'nın kendisi S1 kanıtı olarak değişmedi, parçalar kopyalanıp uyarlandı):
-  kulak iş parçacığı (EarWorker; ulag.ear.Ear la3 fp32 L18 + prob, BOŞTA ≥2 s tam sıfırlama, hızlı klon) — ses ve VAD aynı kuyrukta;
+  kulak iş parçacığı (EarWorker; ulag_duzenek.ear.Ear la3 fp32 L18 + prob, BOŞTA ≥2 s tam sıfırlama, hızlı klon) — ses ve VAD aynı kuyrukta;
       sessizlikte her la3 sınırında flush (s ∈ [150, 3.000] ms; sistem konuşurken ve söz alındıktan sonra o sessizlikte flush yok).
       Oturum başında kulak sıfırlanır (a = 0'dan yeni akış, kelime indeksi 0; Ear.reset() eski akışın ızgarasında kaldığı için
       kullanılmaz: _ear_session_reset).
@@ -56,14 +56,20 @@ def jdump(obj, path):
     with open(path, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
 
 
-def sys_prompt():
+def sys_prompt(hafiza=True):
     """S2 sesli asistan istemi: SYS_VOICE_V2 (metin ajanı ekler) varsa o, yoksa S1'in SYS_VOICE'u. (ad, metin, sha256[:16])."""
     from . import paket as _P
     pk = _P.aktif()
-    if pk: ist = pk.sistem_istemi; return ist["ad"], ist["metin"], ist["sha256"]          # S10a: paketin istemi
-    from . import brain as B
-    nm = "SYS_VOICE_V2" if hasattr(B, "SYS_VOICE_V2") else "SYS_VOICE"
-    txt = getattr(B, nm)
+    if pk: ist = pk.sistem_istemi; nm, txt = ist["ad"], ist["metin"]                    # S10a: paketin istemi
+    else:
+        from . import brain as B
+        nm = "SYS_VOICE_V2" if hasattr(B, "SYS_VOICE_V2") else "SYS_VOICE"
+        txt = getattr(B, nm)
+    by = os.environ.get("ULAG_HAFIZA_BLOK_YOLU")                     # hafıza M2 (23 Ara; run.py --hafiza_blok, varsayılan kapalı)
+    if hafiza and by and os.path.exists(by):
+        blk = open(by, encoding="utf-8").read().strip()
+        if blk: nm, txt = nm + "+hafiza", txt + "\n\n" + blk
+    if pk and txt == pk.sistem_istemi["metin"]: return nm, txt, pk.sistem_istemi["sha256"]
     return nm, txt, hashlib.sha256(txt.encode()).hexdigest()[:16]
 
 
@@ -427,6 +433,7 @@ class Server:
         if self.profile == "s0a":
             kw.setdefault("W_A", 700); kw.setdefault("W_B", 700); kw.setdefault("W_C", 700); kw.setdefault("o_lead", 1024)
             return T.Policy(**kw)
+        if getattr(self, "blok_tok", 0): kw["rebuild_at"] = REBUILD_AT + self.blok_tok   # hafıza bloğu geçmiş bütçesinden yemesin (23 Ara)
         return T.policy_for(self.profile, sys_text=self.prompt[1], **kw)
 
     def s1d_opts(self):
@@ -449,7 +456,7 @@ class Server:
                                 max_stream_s=(getattr(self.a, "ear_max_stream_s", 600) or None))
         import torch
         torch.set_num_threads(1)
-        from . import ear as EA
+        from ulag_duzenek import ear as EA
         m = EA.EarModel(device="cuda")
         return EA.Ear(m, probe_path=PROBE, hidden_layer=18, clone_mode="fast", reset_idle_ms=2000)
 
@@ -676,7 +683,8 @@ class Server:
                      {"op": "gen", "seq": 1, "max_tok": SPEAK_TOK, "new": False}, {"op": "commit", "seq": 0, "text": " erkenden.", "heard": 4},
                      {"op": "rebuild", "seq": 0, "text": pre(S)}):
             ts = time.perf_counter(); b = await self.bcmd(body)
-            steps.append({"op": body["op"], "ms": 1000 * (time.perf_counter() - ts), "brain_ms": b["ms"], "err": str(b.get("first_tok")).startswith("ERR")})
+            steps.append({"op": body["op"], "ms": 1000 * (time.perf_counter() - ts), "brain_ms": b["ms"], "err": str(b.get("first_tok")).startswith("ERR"),
+                          "n_tok": b.get("n_tok")})
         return {"ms": 1000 * (time.perf_counter() - t0), "steps": steps}
 
     async def main(self):
@@ -736,6 +744,14 @@ class Server:
             else:
                 from .brain import pre
                 await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(self.prompt[1])})
+        if self.profile != "s0a" and self.prompt[0].endswith("+hafiza"):      # hafıza bloğunun belirteç boyu: G25 eşiği (2.000) sistem istemini
+            from .brain import pre                                            # de sayıyor; blok eşiği doldurunca her sıra boşa rebuild oluyordu
+            base = sys_prompt(hafiza=False)[1]                                # (hiz_olc K2: 40 sırada 18, sıra başı ~0,9 s). Blok kapalıyken bu yol yok.
+            n0 = (await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(base)}))["n_tok"]     # ~50 ms; seq0 oturum açılışında (G0) zaten
+            st = (self.warm.get("bus_turn") or {}).get("steps") or []                         # tam istemle yeniden kurulur
+            n1 = st[-1]["n_tok"] if st and st[-1]["op"] == "rebuild" and st[-1].get("n_tok") else \
+                (await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(self.prompt[1])}))["n_tok"]
+            self.blok_tok = max(0, n1 - n0); self.warm["blok_tok"] = self.blok_tok
         self.warm["total_s"] = time.perf_counter() - t_all
         tk = asyncio.create_task(self.ticker())
         self.t_ready_ns = mono(); open(os.path.join(self.out, "p2.ready"), "w", encoding="utf-8").write(str(os.getpid()))

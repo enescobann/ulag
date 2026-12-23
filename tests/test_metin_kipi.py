@@ -23,7 +23,8 @@ def bekle(kosul, s):
 def main():
     cikti = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "runs", "s11", time.strftime("metin_kipi_%H%M%S"))
     n = 0; t0 = time.monotonic()
-    a = Asistan(paket=PAKET or None, ses=False, cikti=cikti); a.baslat(); t_hazir = time.monotonic() - t0
+    hd = os.path.join(cikti + "_hafiza")                                   # kullanıcının hafızasına yazılmaz (sınamaya özel dizin)
+    a = Asistan(paket=PAKET or None, ses=False, cikti=cikti, hafiza=hd); a.baslat(); t_hazir = time.monotonic() - t0
     try:
         c = a.sor("Merhaba! Türkiye'nin başkenti neresi?", 60); assert c.strip(), c; n += 1
         c2 = a.sor("Peki en kalabalık şehri hangisi?", 60); assert c2.strip() and c2 != c, c2; n += 1
@@ -41,6 +42,14 @@ def main():
     assert rc == 0, rc; n += 1
     r = json.load(open(os.path.join(cikti, "run.json"), encoding="utf-8"))
     assert r["ok"] and r["p2"]["warm"]["ear_load_and_warm_s"] == 0.0 and r["p2"]["s1d_opts"]["tts_kip"] == "sessiz", r.get("p2"); n += 1
+    from ulag import hafiza as H                                           # hafıza M1: bütün döküm kaydedildi (kapanışta)
+    assert "hafiza_blok" in r and r["secenekler"].get("n_ctx") == 8192, (r.get("hafiza_blok"), r.get("secenekler"))   # 23 Ara: varsayılan açık
+    n += 1; tb = time.monotonic()
+    while H.cikarim_suruyor(hd) and time.monotonic() - tb < 120: time.sleep(0.5)   # arka plan çıkarımı bitmeden oturum silinmesin
+    h = a.hafiza(); assert r["hafiza"]["oturum"] and [o["id"] for o in h["oturumlar"]] == [r["hafiza"]["oturum"]], (r.get("hafiza"), h); n += 1
+    dk = H.dokum(r["hafiza"]["oturum"], hd)
+    assert [m["role"] for m in dk[:2]] == ["user", "assistant"] and dk[0]["content"].startswith("Merhaba") and len(dk) >= 8, dk; n += 1
+    assert a.unut(r["hafiza"]["oturum"]) == "oturum" and a.hafiza()["oturumlar"] == [], a.hafiza(); n += 1
     print(f"test_metin_kipi: {n}/{n} geçti · hazır {t_hazir:.1f} s · {len(cevaplar(a))} cevap")
 
 

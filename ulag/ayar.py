@@ -3,7 +3,7 @@
 Her anahtar şu sırayla çözülür:
   1. ortam değişkeni (ULAG_<ANAHTAR>, ör. ULAG_LLAMA_DIZINI);
   2. ayar dosyası: $XDG_CONFIG_HOME/ulag/ayar.json (yoksa ~/.config/ulag/ayar.json); `ulag kur` yazar;
-  3. geliştirme varsayılanı (ulag/_gelistirme.py; yalnız araştırma deposunda ve yalnız o yol varsa).
+  3. geliştirme varsayılanı (ulag_duzenek/_gelistirme.py; yalnız araştırma deposunda ve yalnız o yol varsa).
 Hiçbiri yoksa yol() None döner; çağıran açık bir hata verir ("önce `ulag kur`").
 
 Anahtarlar:
@@ -19,13 +19,13 @@ ULAG_D_EK_MS verilirse her aygıt için o kullanılır.
 import json, os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-try: from . import _gelistirme as _G                                  # yalnız araştırma deposunda (dağıtıma girmez)
+try: from ulag_duzenek import _gelistirme as _G                                  # yalnız araştırma deposunda (dağıtıma girmez)
 except ImportError: _G = None
 GELISTIRME = dict(getattr(_G, "YOLLAR", {}))
 
 
 def gelistirme(ad, varsayilan=None):
-    """Geliştirme makinesine özgü bir değer (ulag/_gelistirme.py); dosya yoksa varsayılan."""
+    """Geliştirme makinesine özgü bir değer (ulag_duzenek/_gelistirme.py); dosya yoksa varsayılan."""
     return getattr(_G, ad, varsayilan)
 ANAHTARLAR = ("paket", "llama_dizini", "shim", "piper_ses", "sherpa_site")
 

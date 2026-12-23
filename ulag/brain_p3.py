@@ -139,17 +139,22 @@ def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_
     mq = None
     if mesaj_yol and hasattr(brain, "mesajlar"):          # S10e: commit / rebuild sonrası geçmişin anlık görüntüsü (arka iş parçacığında;
         from . import mesajlar as MS                       # komut döngüsünü bekletmez; token kopyası komut iş parçacığında alınır)
-        mq = queue.Queue()
+        mq = queue.Queue(); tum = []
+        tum_yol = os.path.splitext(mesaj_yol)[0] + "_tum.json"      # bütün oturum (kapalı mesajlar); hafıza M1 bunu kaydeder
         def mesaj_isci():
-            while True:
-                t = mq.get()
-                if t is None: return
-                while not mq.empty():                      # birikmişse yalnız en sonuncusu
-                    t2 = mq.get()
-                    if t2 is None: return
-                    t = t2
-                try: MS.yaz(brain.mesajlar(t), mesaj_yol)
+            son = None                                     # işlenmiş ama dosyaya yazılmamış son görüntü
+            def dosyala(ms):
+                MS.yaz(ms, mesaj_yol); MS.yaz([m for m in ms if m.get("role") == "system"][:1] + tum, tum_yol)
+            while True:                                    # her görüntü sırayla işlenir: yeniden kurmadan önceki görüntü atlanırsa
+                t = mq.get()                               # birleştirme sıra kaybeder; kapanışta (None) bekleyen de yazılır
+                try:
+                    if t is None:
+                        if son is not None: dosyala(son)
+                        return
+                    son = brain.mesajlar(t); tum[:] = MS.birlestir(tum, son)
+                    if mq.empty(): dosyala(son); son = None        # dosyalar yalnız en son görüntüyle (birikmişse aradakiler yazılmaz)
                 except Exception as e5: stats["errors"].append(f"mesajlar: {e5!r}"[:300])
+                if t is None: return
         mth = threading.Thread(target=mesaj_isci, name="mesajlar", daemon=True); mth.start()
     inj = int(round(inject_out_ms * 1e6))
 
@@ -232,11 +237,13 @@ if __name__ == "__main__":
     ap.add_argument("--mock_smp_ms", type=float, default=2.0); ap.add_argument("--inject_out_ms", type=float, default=0.0)
     ap.add_argument("--cpus", default="", help="süreç çekirdekleri (ör. 0-7)")
     ap.add_argument("--lazy_last", type=int, default=0, choices=[0, 1], help="G3 kararı: gen'in son token'ını decode etmeden yayımla")
+    ap.add_argument("--n_ctx", type=int, default=0, help="beyin bağlam boyu (0: LlamaBrain varsayılanı 4.096; hafıza bloğu için 8.192, 23 Ara)")
     ap.add_argument("--mesajlar", default=None, help="S10e: sohbet geçmişi (OpenAI tarzı mesaj listesi) anlık görüntüsü, JSON")
     a = ap.parse_args()
     if a.cpus:
         lo, _, hi = a.cpus.partition("-")
         from . import sistem as SI; SI.cekirdek_sabitle(range(int(lo), int(hi or lo) + 1))
     st = run(a.sock, warmup=not a.no_warmup, rows_path=a.rows, mock=a.mock, stats_path=a.stats, inject_out_ms=a.inject_out_ms, lazy_last=bool(a.lazy_last), mesaj_yol=a.mesajlar,
+             **({"n_ctx": a.n_ctx} if a.n_ctx and not a.mock else {}),
              mock_kw=dict(cmd_ms=a.mock_cmd_ms, fork_ms=a.mock_fork_ms, tok_ms=a.mock_tok_ms, smp_ms=a.mock_smp_ms))
     print("P3 bitti", json.dumps({k: v for k, v in st.items() if k != "cfg"}, ensure_ascii=False, default=str), flush=True)
