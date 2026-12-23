@@ -237,11 +237,13 @@ if __name__ == "__main__":
     ap.add_argument("--mock_smp_ms", type=float, default=2.0); ap.add_argument("--inject_out_ms", type=float, default=0.0)
     ap.add_argument("--cpus", default="", help="süreç çekirdekleri (ör. 0-7)")
     ap.add_argument("--lazy_last", type=int, default=0, choices=[0, 1], help="G3 kararı: gen'in son token'ını decode etmeden yayımla")
+    ap.add_argument("--n_ctx", type=int, default=0, help="beyin bağlam boyu (0: LlamaBrain varsayılanı 4.096; hafıza bloğu için 8.192, 23 Ara)")
     ap.add_argument("--mesajlar", default=None, help="S10e: sohbet geçmişi (OpenAI tarzı mesaj listesi) anlık görüntüsü, JSON")
     a = ap.parse_args()
     if a.cpus:
         lo, _, hi = a.cpus.partition("-")
         from . import sistem as SI; SI.cekirdek_sabitle(range(int(lo), int(hi or lo) + 1))
     st = run(a.sock, warmup=not a.no_warmup, rows_path=a.rows, mock=a.mock, stats_path=a.stats, inject_out_ms=a.inject_out_ms, lazy_last=bool(a.lazy_last), mesaj_yol=a.mesajlar,
+             **({"n_ctx": a.n_ctx} if a.n_ctx and not a.mock else {}),
              mock_kw=dict(cmd_ms=a.mock_cmd_ms, fork_ms=a.mock_fork_ms, tok_ms=a.mock_tok_ms, smp_ms=a.mock_smp_ms))
     print("P3 bitti", json.dumps({k: v for k, v in st.items() if k != "cfg"}, ensure_ascii=False, default=str), flush=True)

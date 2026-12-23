@@ -42,6 +42,10 @@ typedef struct {
     uint8_t *present; int32_t *present_list; int n_present;
     llama_token_data cand[BS_MAXK];
     llama_token_data *full;            /* resmî zincir için bütün sözlük (llama_sampler_sample'ın kurduğu dizinin aynısı) */
+    struct llama_sampler *gram;        /* S9 (23 Ara): araç çağrısı gövdesi dilbilgisi (mode 3); NULL = yok */
+    struct llama_sampler *gram_tail;   /* mode 3 kuyruğu: temp, top_p, dist */
+    float gram_pres;                   /* mode 3 presence cezası, son 64 belirteçte (llama-server repeat_last_n 64); 0 = yok */
+    uint16_t *gram_cnt; int32_t gram_hist[64]; int gram_nh;
 } bs_t;
 
 static char *g_log = NULL; static size_t g_log_n = 0, g_log_cap = 0; static int g_verbose = 0;
@@ -147,6 +151,9 @@ bs_t *bs_init(const char *path, const char *backend_dir, int n_ctx, int n_seq_ma
 
 void bs_free(bs_t *b) {
     if (!b) return;
+    if (b->gram) llama_sampler_free(b->gram);
+    if (b->gram_tail) llama_sampler_free(b->gram_tail);
+    free(b->gram_cnt);
     if (b->chain_off) llama_sampler_free(b->chain_off);
     if (b->chain_tail) llama_sampler_free(b->chain_tail);
     if (b->ctx) { llama_batch_free(b->batch); llama_free(b->ctx); }
@@ -259,11 +266,31 @@ void bs_sampler_reset(bs_t *b, uint32_t seed) {
     else { llama_sampler_reset(b->chain_off); llama_sampler_reset(b->chain_tail); }
 }
 
+/* S9 (23 Ara): araç çağrısı dilbilgisi. gbnf NULL/boş → kaldır. Her <tool_call>'da yeniden kurulur (durum sıfırdan; kök "root").
+ * Dönüş 0, ayrıştırılamazsa -1. Ölçüm: report/mimari/arac/PLAN.md §2b (A8). */
+int bs_grammar_set(bs_t *b, const char *gbnf, float temp, float top_p, float presence) {
+    if (b->gram) { llama_sampler_free(b->gram); b->gram = NULL; }
+    if (b->gram_tail) { llama_sampler_free(b->gram_tail); b->gram_tail = NULL; }
+    if (b->gram_cnt) for (int i = 0; i < b->gram_nh && i < 64; i++) b->gram_cnt[b->gram_hist[i]] = 0;
+    b->gram_nh = 0; b->gram_pres = presence;
+    if (!gbnf || !gbnf[0]) return 0;
+    if (presence != 0.0f && !b->gram_cnt) { b->gram_cnt = (uint16_t *) calloc((size_t) b->n_vocab, sizeof(uint16_t)); if (!b->gram_cnt) return -2; }
+    b->gram = llama_sampler_init_grammar(b->vocab, gbnf, "root");
+    if (!b->gram) return -1;
+    struct llama_sampler_chain_params sp = llama_sampler_chain_default_params();
+    sp.no_perf = 1;
+    b->gram_tail = llama_sampler_chain_init(sp);
+    llama_sampler_chain_add(b->gram_tail, llama_sampler_init_temp(temp));
+    llama_sampler_chain_add(b->gram_tail, llama_sampler_init_top_p(top_p, 1));
+    llama_sampler_chain_add(b->gram_tail, llama_sampler_init_dist(b->seed));
+    return 0;
+}
+
 static void mark_present(bs_t *b, int32_t t) {
     if (t >= 0 && t < b->n_vocab && !b->present[t]) { b->present[t] = 1; b->present_list[b->n_present++] = t; }
 }
 
-/* mode 0 resmî zincir, 1 hızlı yol, 2 açgözlü. row != NULL ise logit o satırdan (başka diziye decode'dan önce saklanmış),
+/* mode 0 resmî zincir, 1 hızlı yol, 2 açgözlü, 3 araç çağrısı dilbilgisi (bs_grammar_set). row != NULL ise logit o satırdan (başka diziye decode'dan önce saklanmış),
  * değilse bağlamın idx. çıkışından (-1 son). Dönüş: token ya da <0 hata.
  * mode 0, llama_sampler_sample'ın yaptığının aynısı: bütün sözlükten cur_p kur, zinciri uygula, seçileni accept et. */
 int32_t bs_sample(bs_t *b, int idx, int mode, const float *row) {
@@ -277,6 +304,41 @@ int32_t bs_sample(bs_t *b, int idx, int mode, const float *row) {
         if (arr.selected < 0) return -2;
         tok = arr.data[arr.selected].id;
         llama_sampler_accept(b->chain_off, tok);
+    } else if (mode == 3) {
+        /* dilbilgisi: önce en yüksek top_k aday (cezasız) dilbilgisinden geçer; hiçbiri geçmezse bütün sözlük (llama.cpp ortak
+         * örnekleyicisinin "önce örnekle, olmazsa dilbilgisiyle yeniden" yolunun karşılığı). */
+        if (!b->gram) return -5;
+        int K = b->top_k, k = 0; llama_token_data *c = b->cand;
+        float gp = b->gram_cnt ? b->gram_pres : 0.0f;
+        for (int i = 0; i < b->n_vocab; i++) {
+            float v = l[i];
+            if (gp != 0.0f && b->gram_cnt[i]) v -= gp;
+            if (k == K && v <= c[K - 1].logit) continue;
+            int j = k < K ? k++ : K - 1;
+            while (j > 0 && c[j - 1].logit < v) { c[j] = c[j - 1]; j--; }
+            c[j].id = i; c[j].logit = v; c[j].p = 0.0f;
+        }
+        llama_token_data_array arr = { c, (size_t) k, -1, false };
+        llama_sampler_apply(b->gram, &arr);
+        int ok = 0; for (size_t i = 0; i < arr.size; i++) if (arr.data[i].logit > -INFINITY) { ok = 1; break; }
+        if (!ok) {
+            for (int i = 0; i < b->n_vocab; i++) {
+                b->full[i].id = i; b->full[i].logit = l[i] - ((gp != 0.0f && b->gram_cnt[i]) ? gp : 0.0f); b->full[i].p = 0.0f;
+            }
+            arr = (llama_token_data_array) { b->full, (size_t) b->n_vocab, -1, false };
+            llama_sampler_apply(b->gram, &arr);
+        }
+        llama_sampler_apply(b->gram_tail, &arr);
+        if (arr.selected < 0 || arr.data[arr.selected].logit == -INFINITY) return -2;
+        tok = arr.data[arr.selected].id;
+        llama_sampler_accept(b->gram, tok);
+        llama_sampler_accept(b->gram_tail, tok);
+        if (gp != 0.0f) {                            /* son 64 belirteç penceresi */
+            int s = b->gram_nh % 64;
+            if (b->gram_nh >= 64) b->gram_cnt[b->gram_hist[s]]--;
+            b->gram_hist[s] = tok; b->gram_cnt[tok]++; b->gram_nh++;
+        }
+        return tok;                                  /* tekrar cezası listesine yazılmaz: gövde sohbet sözü değil */
     } else if (mode == 2) {
         int best = 0; for (int i = 1; i < b->n_vocab; i++) if (l[i] > l[best]) best = i;
         tok = best;

@@ -62,6 +62,99 @@ def main():
         assert rc == 0 and "sen: merhaba" in o.getvalue(); n += 1
         with contextlib.redirect_stdout(io.StringIO()): assert H.main(["sil", "yok"]) == 1 and H.main(["sil", "--hepsi", "--evet"]) == 0
         assert H.goster(d)["oturumlar"] == []; n += 1
+    # 7) M2: çıkarım istemi, uygulama, blok
+    with tempfile.TemporaryDirectory() as d:
+        t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1)); t2 = time.mktime((2026, 12, 5, 10, 0, 0, 0, 0, -1))
+        o1 = H.kaydet([m("user", "Ankara'da yaşıyorum, kahveyi şekersiz içerim"), m("assistant", "Anladım.")], t1, d=d, simdi=t1)
+        ist = H.cikarim_istemi(o1, d)
+        assert ist[0]["role"] == "system" and "Kullanıcı: Ankara'da yaşıyorum" in ist[1]["content"] and "(yok)" in ist[1]["content"]; n += 1
+        say = H.uygula(o1, json.dumps({"kayitlar": [{"islem": "ekle", "id": "", "tur": "tercih", "anahtar": "kahve", "deger": "şekersiz içiyor"},
+                                                    {"islem": "ekle", "id": "", "tur": "kisilik", "anahtar": "şehir", "deger": "Ankara'da yaşıyor"},
+                                                    {"islem": "guncelle", "id": "h99", "tur": "tercih", "anahtar": "x", "deger": "y"},
+                                                    {"islem": "ekle", "id": "", "tur": "tercih", "anahtar": " ", "deger": "boş anahtar"}],
+                                       "son_is_ozeti": "Kahve ve şehir konuşuldu.", "genel_ozet": "Ankara'da yaşayan biri."}), d)
+        assert say == {"ekle": 2, "guncelle": 0, "sil": 0, "atla": 2}, say; n += 1
+        h = H.goster(d); assert [k["id"] for k in h["kisilik"]] == ["h1", "h2"] and h["oturumlar"][0]["ozet"] == "Kahve ve şehir konuşuldu."; n += 1
+        assert "[tercih] kahve: şekersiz içiyor" in H.cikarim_istemi(o1, d)[1]["content"]; n += 1          # sonraki çıkarım eski kayıtları görür
+        o2 = H.kaydet([m("user", "İzmir'e taşındım. Kahve konusunu unut.")], t2, d=d, simdi=t2)
+        say = H.uygula(o2, {"kayitlar": [{"islem": "guncelle", "id": "h2", "tur": "kisilik", "anahtar": "şehir", "deger": "İzmir'de yaşıyor"},
+                                         {"islem": "sil", "id": "h1", "tur": "tercih", "anahtar": "kahve", "deger": ""},
+                                         {"islem": "ekle", "id": "", "tur": "kisilik", "anahtar": "Şehir", "deger": "İzmir"}],
+                            "son_is_ozeti": "Taşınma konuşuldu.", "genel_ozet": ""}, d)
+        assert say == {"ekle": 0, "guncelle": 2, "sil": 1, "atla": 0, "dokum_sil": 1}, say; n += 1   # 'ekle' güncellemeye döner; unutma isteği dökümden çıkar
+        h = H.goster(d); assert h["kisilik"] == [dict(h["kisilik"][0], deger="İzmir")] and h["genel_ozet"] == "Ankara'da yaşayan biri."; n += 1   # boş genel özet eskisini korur
+        assert [json.loads(l)["id"] for l in open(os.path.join(d, "onceki", "kisilik.jsonl"), encoding="utf-8")] == ["h1", "h2"]; n += 1   # bir adım geri
+        b = H.blok(d, simdi=t2 + 3 * 86400)
+        assert b.startswith(H.BLOK_BASLIK) and "Genel: Ankara'da yaşayan biri." in b and "- şehir: İzmir" in b and "kahve" not in b.split("Son oturum")[0], b; n += 1
+        assert "Son oturum (3 gün önce, 5 Aralık): Taşınma konuşuldu." in b and "Kahve konusunu unut" not in b and H.dokum(o2, d) == [], b; n += 1
+        assert H.blok(os.path.join(d, "bos")) == ""; n += 1
+        try: H.uygula(o2, "{bozuk", d); raise AssertionError("bozuk JSON kabul edildi")
+        except ValueError: n += 1
+    # 8) M2 v3 biçimi (bilgiler + unutulanlar; eşleştirme kodda)
+    with tempfile.TemporaryDirectory() as d:
+        t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1))
+        o1 = H.kaydet([m("user", "x")], t1, d=d, simdi=t1)
+        say = H.uygula(o1, {"bilgiler": [{"tur": "tercih", "anahtar": "çorba", "deger": "en sevdiği mercimek çorbası"},
+                                         {"tur": "kisi", "anahtar": "ablası", "deger": "Pınar"},
+                                         {"tur": "kisilik", "anahtar": "maaş", "deger": "maaşı düşük"}, {"tur": "yok", "anahtar": "a", "deger": "b"}],
+                            "unutulanlar": [], "son_is_ozeti": "s", "genel_ozet": "g"}, d)
+        assert say == {"ekle": 3, "guncelle": 0, "sil": 0, "atla": 1}, say; n += 1
+        say = H.uygula(o1, {"bilgiler": [{"tur": "tercih", "anahtar": "Çorba", "deger": "ezogelin seviyor"},
+                                         {"tur": "kisi", "anahtar": "ablası", "deger": "Pınar"},          # değişmemiş: dokunulmaz
+                                         {"tur": "is_okul", "anahtar": "iş", "deger": "maaşı hakkında konuştu"}],   # unutulanı içeriyor: atla
+                            "unutulanlar": ["maaş", "x"], "son_is_ozeti": "", "genel_ozet": ""}, d)
+        h = H.goster(d)
+        assert say == {"ekle": 0, "guncelle": 1, "sil": 1, "atla": 1}, say; n += 1
+        assert [(k["anahtar"], k["deger"]) for k in h["kisilik"]] == [("çorba", "ezogelin seviyor"), ("ablası", "Pınar")], h["kisilik"]; n += 1
+        H.uygula(o1, {"bilgiler": [{"tur": "is_okul", "anahtar": "doçentlik davetlisi", "deger": "başvurusu reddedildi"}], "unutulanlar": [],
+                      "son_is_ozeti": "", "genel_ozet": "Akademisyen. Doçentlik başvurusu reddedildi."}, d)
+        say = H.uygula(o1, {"bilgiler": [], "unutulanlar": ["Doçentlik başvurusunun reddedilmesi"], "son_is_ozeti": "", "genel_ozet": ""}, d)
+        h = H.goster(d)          # kökle eşleşme (v3 hatası: tam ifade anahtarda aranıyordu) + özet cümlesi süzülür
+        assert say["sil"] == 1 and "doçent" not in json.dumps(h, ensure_ascii=False).lower() and h["genel_ozet"] == "Akademisyen.", h; n += 1
+    with tempfile.TemporaryDirectory() as d:          # unutulan konu dökümden de silinir; ham döküm bütçesi
+        t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1)); t2 = time.mktime((2026, 12, 3, 10, 0, 0, 0, 0, -1))
+        o1 = H.kaydet([m("user", "Doçentlik başvurum reddedildi."), m("assistant", "Üzüldüm."), m("user", "Kahveyi şekersiz içerim.")], t1, d=d, simdi=t1)
+        o2 = H.kaydet([m("user", "Doçentlik başvurusu reddi konusunu unut."), m("assistant", "Tamam.")], t2, d=d, simdi=t2)
+        say = H.uygula(o2, {"bilgiler": [], "unutulanlar": ["doçentlik başvurusunun reddi"], "son_is_ozeti": "Unutma istendi.", "genel_ozet": ""}, d)
+        assert say.get("dokum_sil") == 3 and [x["content"] for x in H.dokum(o1, d)] == ["Üzüldüm.", "Kahveyi şekersiz içerim."], (say, H.dokum(o1, d)); n += 1
+        b = H.blok(d, simdi=t2 + 86400, ham_butce=500)
+        assert "Önceki konuşmalardan" in b and "şekersiz" in b and "doçent" not in b.lower() and "Son oturumun son mesajları" not in b, b; n += 1
+    with tempfile.TemporaryDirectory() as d:          # M2 ürüne bağlama (23 Ara): bekleyenler, kilit, blok_hazirla, sistem istemi
+        t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1))
+        o1 = H.kaydet([m("user", "Ben Ayşe, öğretmenim."), m("assistant", "Merhaba.")], t1, d=d, simdi=t1)
+        assert H.bekleyenler(d) == [o1]; n += 1
+        H.uygula(o1, {"bilgiler": [{"tur": "is_okul", "anahtar": "meslek", "deger": "öğretmen"}], "unutulanlar": [], "son_is_ozeti": "Tanıştı.",
+                      "genel_ozet": "Ayşe, öğretmen."}, d)
+        assert H.bekleyenler(d) == [] and not H.cikarim_suruyor(d); n += 1
+        with open(os.path.join(d, H.KILIT), "w") as f: f.write(str(os.getpid()))
+        assert H.cikarim_suruyor(d); n += 1
+        with open(os.path.join(d, H.KILIT), "w") as f: f.write("999999999")
+        assert not H.cikarim_suruyor(d); n += 1
+        blk, bilgi = H.blok_hazirla(d, bekle_s=1)
+        assert "öğretmen" in blk and "cikarim_s" not in bilgi, (blk, bilgi); n += 1
+        from ulag import server as SV
+        nm0, t0_, h0 = SV.sys_prompt()
+        by = os.path.join(d, "blok.txt"); open(by, "w", encoding="utf-8").write(blk)
+        os.environ["ULAG_HAFIZA_BLOK_YOLU"] = by
+        try: nm1, t1_, h1 = SV.sys_prompt()
+        finally: del os.environ["ULAG_HAFIZA_BLOK_YOLU"]
+        assert nm1 == nm0 + "+hafiza" and t1_ == t0_ + "\n\n" + blk.strip() and h1 != h0 and SV.sys_prompt() == (nm0, t0_, h0); n += 1
+        os.environ["ULAG_HAFIZA_BLOK_YOLU"] = by                                  # G25 eşiği için blok olmadan istem
+        try: assert SV.sys_prompt(hafiza=False) == (nm0, t0_, h0); n += 1
+        finally: del os.environ["ULAG_HAFIZA_BLOK_YOLU"]
+    with tempfile.TemporaryDirectory() as d:          # dilbilgisi olmayan eski ara katman (Windows DLL'i): çıkarım yok, unutma var, bekleyen kalmaz
+        t1 = time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1))
+        o1 = H.kaydet([m("user", "Maaşım düşük."), m("assistant", "Anladım."), m("user", "Bunu unut."), m("assistant", "Tamam."),
+                       m("user", "Kahveyi şekersiz içerim.")], t1, d=d, simdi=t1)
+        from ulag import brain as BR
+        class _Eski: pass
+        eski_yukle = BR._load_lib; BR._load_lib = lambda: _Eski()
+        try: r = H.cikar_bekleyenler(d)
+        finally: BR._load_lib = eski_yukle
+        assert r and r[0].get("not") and H.bekleyenler(d) == [] and [x["content"] for x in H.dokum(o1, d)] == ["Kahveyi şekersiz içerim."], (r, H.dokum(o1, d)); n += 1
+    from ulag import dilbilgisi as DB                  # JSON şeması → GBNF: bütün zorunlu alanlar sırayla, tür kökü enum
+    g = DB.sema_gbnf(H.CIKARIM_SEMASI)
+    assert g.startswith("k-bilgiler-oge-tur ::= ") and 'root ::= "{" ws "\\"bilgiler\\""' in g and '"\\"is_okul\\""' in g, g[:300]; n += 1
     print(f"test_hafiza: {n}/{n} geçti")
 
 
