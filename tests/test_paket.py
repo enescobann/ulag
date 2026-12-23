@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ulag import paket as P
 
 from ulag import ayar as _ayar
-# Yerel model paketi: ULAG_PAKET, sonra `ulag kur`'un ayarı, sonra geliştirme makinesinin yolu (ulag/_gelistirme.py).
+# Yerel model paketi: ULAG_PAKET, sonra `ulag kur`'un ayarı, sonra geliştirme makinesinin yolu (ulag_duzenek/_gelistirme.py).
 KAYNAK = os.environ.get("ULAG_PAKET") or _ayar.yol("paket") or _ayar.gelistirme("PAKET", "")
 
 

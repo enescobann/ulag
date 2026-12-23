@@ -3,7 +3,7 @@
   .venv/bin/python -m ulag.run --profile t0 --mic file:data/s2/scn_kisa.json [--part i/N] --out runs/s2/87/<etiket> [--mock] [--no_warmup]
 
 Süreçler (MIMARI §2.2): P2 sunucu (ulag.server; kulak + sıra yöneticisi + yürütücü + Piper), P3 beyin (ulag.brain_p3; LlamaBrain, komut
-süre yan dosyası p3_rows.jsonl), P1 istemci (ulag.fakesys multi; FileMic + StreamVAD pad 30 + Player + bus; düzenek eşi olarak gt).
+süre yan dosyası p3_rows.jsonl), P1 istemci (ulag_duzenek.fakesys multi; FileMic + StreamVAD pad 30 + Player + bus; düzenek eşi olarak gt).
 Sıra: P2 (dinlemeye başlar, kulak ve Piper ısınır) → P3 (bağlanır, ısınır; bus ısınma sırası) → P2 hazır → P1 senaryoları sırayla koşar →
 P1 biter → P2 son oturumu yazıp çıkar → bus kapanınca P3 çıkar. Örnekleyici (1 s: nvidia-smi süreç başına bellek, /proc RSS + CPU,
 loadavg) P2 başlamadan açılır (yükleme ve ısınma tepesi dahil). s0a profilinde P3 ve kulak yok (S0a sahte sistemi yeni sunucuda).
@@ -157,7 +157,7 @@ def _maske_kw(cpus):
 
 def scn_load(spec, part=""):
     """'file:<yol>' ya da yol → (senaryo dosyası sözlüğü, seçilen senaryolar, yol, sha256)."""
-    from .fakesys import scn_part
+    from ulag_duzenek.fakesys import scn_part
     p = spec[5:] if spec.startswith("file:") else spec
     raw = open(p, "rb").read(); S = json.loads(raw)
     return S, scn_part(S["senaryolar"], part), p, hashlib.sha256(raw).hexdigest()
@@ -172,7 +172,7 @@ def scn_seconds(sc):
     if k["tur"] == "pause_set_dir":
         return json.load(open(os.path.join(k["dir"], f"pause_{k['set']}.json"), encoding="utf-8"))[int(k["i"])]["n"] / SR
     if k["tur"] == "pause_set":
-        from .filemic import item_meta
+        from ulag_duzenek.filemic import item_meta
         return item_meta(k["set"], int(k["i"]))["n"] / SR
     import wave
     with wave.open(k["yol"]) as w: return (w.getnframes() - int(k.get("a0") or 0)) / w.getframerate()
@@ -256,7 +256,7 @@ def run(a):
     if a.inject_out_ms: p3_args += ["--inject_out_ms", str(a.inject_out_ms)]
     if getattr(a, "p3_lazy", 0): p3_args += ["--lazy_last", "1"]            # G3 kararı (18 Kas): son token decode'dan önce yayımlanır
     if a.no_warmup: p3_args.append("--no_warmup")
-    p1_args = [PY, "-m", "ulag.fakesys", "multi", "--sock", sock, "--scn", scn_path, "--out", out, "--profile", a.profile,
+    p1_args = [PY, "-m", "ulag_duzenek.fakesys", "multi", "--sock", sock, "--scn", scn_path, "--out", out, "--profile", a.profile,
                "--gap_s", str(a.gap_s)] + (["--part", a.part] if a.part else []) + (["--mock"] if a.mock_vad else [])
     if a.inject_late: p1_args += ["--inject_late", a.inject_late]
     if getattr(a, "echo", ""): p1_args += ["--echo", a.echo]                # S4: R1 yankı benzetimi
@@ -327,6 +327,12 @@ def run(a):
             except Exception as e: meta[f"{nm}_okunamadi"] = repr(e)
     meta["ok"] = (not asili and all(v == 0 for v in rc.values()) and (meta.get("p2") or {}).get("n_errors") == 0
                   and not (meta.get("p1") or {}).get("err") and (meta.get("p2") or {}).get("n_sessions_done") == len(scns))
+    if getattr(a, "hafiza_dizini", ""):                                    # hafıza M1: oturumun bütün dökümü hafıza dizinine
+        try:
+            from . import hafiza as H, mesajlar as MS
+            ms = MS.oku(os.path.join(out, "mesajlar_tum.json")) or MS.oku(os.path.join(out, "mesajlar.json"))
+            meta["hafiza"] = {"dizin": a.hafiza_dizini, "oturum": H.kaydet(ms, t0, d=a.hafiza_dizini)}
+        except Exception as e: meta["hafiza"] = {"hata": repr(e)[:300]}
     jdump(meta, os.path.join(out, "run.json"))
     return meta
 
@@ -340,6 +346,7 @@ def build_parser():
     ap.add_argument("--canli_max_s", type=float, default=0.0, help="canlı oturumun en uzun süresi (0 = q'ya basılana dek)")
     ap.add_argument("--canli_enjekte", default="", help="düzenek: 16 kHz wav mikrofona eklenir (kullanıcısız tam yük testi)")
     ap.add_argument("--canli_kontrol", default="", help="S10c: istemcinin denetim soketi (ulag.asistan)")
+    ap.add_argument("--hafiza_dizini", default="", help="hafıza M1: kapanışta oturumun dökümü bu hafıza dizinine kaydedilir (boş: kaydedilmez; ölçüm düzeneği)")
     ap.add_argument("--canli_d_ek_ms", type=float, default=None, help="S0b 83: döngü gecikmesi düzeltmesi (ms; chirp ölçümü − PortAudio kestirimi). Verilmezse `ulag gecikme` kaydı")
     ap.add_argument("--canli_sifir_giris", type=int, default=0, choices=[0, 1], help="S8 kuru koşu: gerçek mikrofon yerine sıfır (oda sesi kaydedilmez)")
     ap.add_argument("--canli_kayit", type=int, default=1, choices=[0, 1], help="mic_ham/mic/out.wav kaydı (kullanıcı sesi; git dışı)")

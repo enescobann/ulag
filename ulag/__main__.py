@@ -12,6 +12,8 @@
   ulag denetle DİZİN      yalnız model paketini denetle (sağlama toplamları)
   ulag cihazlar           ses aygıtlarını listele (--cihaz için)
   ulag gecikme [--cihaz AD]  hoparlör → mikrofon gecikmesini ölçer, yankı giderici için aygıta göre kaydeder (~25 s ses çalar)
+  ulag hafiza goster | sil <id> | sil --hepsi | disa-aktar <dosya>   oturumlar arası hafıza (yerel; dökümler 60 gün;
+                          kapatmak için ulag --hafiza kapali)
 `python -m ulag ...` aynı işi görür. Kapanış temizdir: istemci → sunucu → beyin → TTS eklentisi kendiliğinden çıkar."""
 import argparse, json, os, sys
 
@@ -54,6 +56,9 @@ def main(argv=None):
         print(f"paket sağlam: {p.kok} · köprü {p.m['kopru']} · profil {p.profil} · {len(p.m['dosyalar'])} dosya"); return 0
     if argv[:1] == ["cihazlar"]:
         return _cihazlar()
+    if argv[:1] == ["hafiza"]:
+        from .hafiza import main as hafiza_main
+        return hafiza_main(argv[1:])
     if argv[:1] == ["gecikme"]:
         from .gecikme import main as gecikme_main
         return gecikme_main(argv[1:])
@@ -73,17 +78,22 @@ def main(argv=None):
         ap.add_argument("--aec", default="livekit", choices=["livekit", "livekit_ns", "speex", "yok"], help="yankı giderici (varsayılan livekit)")
         ap.add_argument("--kayit", type=int, default=0, choices=[0, 1], help="1: mikrofon ve hoparlör seslerini de kaydet")
         ap.add_argument("--metin", action="store_true", help="tam metin kipi: mikrofon, hoparlör, kulak ve Piper açılmaz; uçbirimde yazışılır")
+    ap.add_argument("--hafiza", default="ac", choices=["ac", "kapali"], help="oturumlar arası hafıza (varsayılan ac; kapali: bu oturum ne okur ne yazar)")
     ap.set_defaults(kip="ac", cihaz=None, aec="livekit", kayit=0, metin=False, port=8790)
     a = ap.parse_args(argv)
     from .asistan import Asistan, AsistanHatasi
     from .paket import PaketHatasi
     try:
         s = Asistan(paket=a.paket or os.environ.get("ULAG_PAKET"), kip=a.kip, aec=a.aec, cikti=a.cikti, kayit=bool(a.kayit),
-                    klavye=True, cihaz=a.cihaz, ses=not a.metin, mikrofon="ws" if sunucu else "canli", port=a.port)
+                    klavye=True, cihaz=a.cihaz, ses=not a.metin, mikrofon="ws" if sunucu else "canli", port=a.port, hafiza=a.hafiza == "ac")
         if s.paket is None:
             from . import ayar
             if not ayar.yol("llama_dizini"):
                 print("HATA: kurulum yok. Önce: ulag kur  (ayrıntı: ulag denetle)"); return 1
+        if s.hafiza_dizini:
+            from .hafiza import ilk_bilgilendirme
+            b = ilk_bilgilendirme(s.hafiza_dizini)
+            if b: print(b, flush=True)
         print(f"açılıyor… (modeller yükleniyor; kayıtlar {s.cikti})", flush=True)
         s.baslat()                                  # Ctrl+C açılışta gelirse baslat yarım açılan süreçleri kapatır
     except (AsistanHatasi, PaketHatasi) as e:

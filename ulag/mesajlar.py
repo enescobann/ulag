@@ -41,3 +41,19 @@ def yaz(mesajlar, yol):
 def oku(yol):
     try: return json.load(open(yol, encoding="utf-8"))
     except (OSError, ValueError): return []
+
+
+def _anahtar(m): return (m.get("role"), m.get("content"))
+
+
+def birlestir(tum, yeni):
+    """Hafıza M1 (22 Ara): oturumun bütün dökümü. Beynin geçmişi yeniden kurmada kırpılır (sistem + son ≤keep token'lık mesajlar);
+    anlık görüntüler bu yüzden eski sıraları kaybeder. tum: şimdiye dek biriken KAPALI mesajlar (sistemsiz); yeni: son anlık görüntü.
+    yeni'nin kapalı, sistem dışı mesajları tum'un sonuyla en uzun örtüşmeden sonra eklenir. Yalnız sistem mesajından oluşan görüntü
+    geçmişin sıfırlandığı demektir (açılıştaki ısınma sırası dökümden düşer). Dönüş: yeni tum (açık mesaj içermez)."""
+    if yeni and all(m.get("role") == "system" for m in yeni): return []    # geçmiş sıfırlandı (açılış ısınması: rebuild → yalnız sistem;
+    y = [m for m in yeni if m.get("role") != "system" and not m.get("acik")]  # konuşma içi yeniden kurma en az bir mesaj tutar)
+    ka, ya = [_anahtar(m) for m in tum], [_anahtar(m) for m in y]
+    for k in range(min(len(ka), len(ya)), 0, -1):
+        if ka[-k:] == ya[:k]: return list(tum) + y[k:]
+    return list(tum) + y

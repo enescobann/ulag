@@ -2,7 +2,7 @@
 modeller süreç başına bir kez yüklenir.
 
 İçerik (S1 76 c3 düzeninin ürünleşmiş hâli; 76'nın kendisi S1 kanıtı olarak değişmedi, parçalar kopyalanıp uyarlandı):
-  kulak iş parçacığı (EarWorker; ulag.ear.Ear la3 fp32 L18 + prob, BOŞTA ≥2 s tam sıfırlama, hızlı klon) — ses ve VAD aynı kuyrukta;
+  kulak iş parçacığı (EarWorker; ulag_duzenek.ear.Ear la3 fp32 L18 + prob, BOŞTA ≥2 s tam sıfırlama, hızlı klon) — ses ve VAD aynı kuyrukta;
       sessizlikte her la3 sınırında flush (s ∈ [150, 3.000] ms; sistem konuşurken ve söz alındıktan sonra o sessizlikte flush yok).
       Oturum başında kulak sıfırlanır (a = 0'dan yeni akış, kelime indeksi 0; Ear.reset() eski akışın ızgarasında kaldığı için
       kullanılmaz: _ear_session_reset).
@@ -449,7 +449,7 @@ class Server:
                                 max_stream_s=(getattr(self.a, "ear_max_stream_s", 600) or None))
         import torch
         torch.set_num_threads(1)
-        from . import ear as EA
+        from ulag_duzenek import ear as EA
         m = EA.EarModel(device="cuda")
         return EA.Ear(m, probe_path=PROBE, hidden_layer=18, clone_mode="fast", reset_idle_ms=2000)
 

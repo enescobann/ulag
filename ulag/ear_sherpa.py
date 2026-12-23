@@ -1,4 +1,4 @@
-"""ulag/ear_sherpa.py — işlemcide akan Türkçe kulak (sherpa-onnx transducer: seda-v0.2 c32 / mihuai turkish-stt-66m-v2), ulag.ear.Ear ile AYNI
+"""ulag/ear_sherpa.py — işlemcide akan Türkçe kulak (sherpa-onnx transducer: seda-v0.2 c32 / mihuai turkish-stt-66m-v2), ulag_duzenek.ear.Ear ile AYNI
 sunucu API'si (kulak taraması canlı denemesi, 22 Kas 2026; kullanıcı: "seda ve mihuai canlıda test edilsin").
 
 Ear'dan farklar (bilinçli):
@@ -13,7 +13,7 @@ Ear'dan farklar (bilinçli):
     flush'ından bu yana kelimeler; büyük harf / kesme yok;
     sıra yöneticisi G5 / G9'da kelimeyi küçük harf ve sondaki noktalama atılmış biçimde kıyaslıyor, kesme eklemek uyuşmazlık doğururdu).
   - Boşta ≥ reset_idle_ms sessizlikte bekleyen kelime tamamlanır (Ear'ın sıfırlama öğesiyle aynı biçimde); akış sıfırlanmaz.
-Geliştirme makinesinde modeller güvenilmez veri dizininde, sherpa_onnx ayrı ortamda (ulag/_gelistirme.py); kurulumda paketten ve pip'ten.
+Geliştirme makinesinde modeller güvenilmez veri dizininde, sherpa_onnx ayrı ortamda (ulag_duzenek/_gelistirme.py); kurulumda paketten ve pip'ten.
 """
 import bisect, os, sys, time
 import numpy as np
@@ -22,7 +22,7 @@ SR = 16000
 FRAME = 1280                       # Ear ile aynı ızgara (tokens_new f'si): 80 ms
 EMIT_MS = 320                      # Nemotron la3 parça aralığıyla aynı (sunucu sessizlikte her asr_chunk'ta sınır flush'ı dener)
 from . import ayar as _ayar_g
-KULAK_DIR = _ayar_g.gelistirme("KULAK_DIR")                          # paketsiz geliştirme varsayılanı (ulag/_gelistirme.py)
+KULAK_DIR = _ayar_g.gelistirme("KULAK_DIR")                          # paketsiz geliştirme varsayılanı (ulag_duzenek/_gelistirme.py)
 SHERPA_SITE = _ayar_g.GELISTIRME.get("sherpa_site")                 # yalnız geliştirme makinesi (ulag/ayar.py sherpa_site)
 CFG = {   # tarama düzeni (report/mimari/s5/kulak_taramasi.md): seda c32 açgözlü + biçimleyici; mihuai ışın 4 (noktası ışında geliyor)
     "seda": dict(dir="seda", sub="c32", dec="decoder.onnx", beam=4, pad=0.9, formatter="formatter"),

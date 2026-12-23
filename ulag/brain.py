@@ -1,6 +1,6 @@
 """ulag/brain.py — beyin ara katmanı (MIMARI §3.2, §4.3 adım 3, §4.11). P3 süreci; torch İÇE AKTARMAZ (ctypes + numpy).
 
-Motordan bağımsız arayüz BrainBase'de (LlamaBrain burada, HFBrain ulag/brain_hf.py'de; ikisi aynı sınıftan türer, aynı imzalar):
+Motordan bağımsız arayüz BrainBase'de (LlamaBrain burada, HFBrain ulag_duzenek/brain_hf.py'de; ikisi aynı sınıftan türer, aynı imzalar):
   tokenize(text, special=True) → [tok]            bayt düzeyli BPE; özel token'lar (<|im_end|> …) metinden ayrıştırılır
   append(seq, toks)          → Out                  seq'e yazar; son konumda logit istatistiği (P_son, ilk K)
   fork(src=0, dst=1)         → ms                   llama_memory_seq_cp (kv_unified: KV hücreleri paylaşılır, kopya yok)

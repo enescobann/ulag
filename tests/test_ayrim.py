@@ -1,10 +1,10 @@
 """S10 kod ayrımı ve ayar katmanı (GPU, ses aygıtı ve model gerekmez).  .venv/bin/python tests/test_ayrim.py
 
-1. Çekirdek modüller deney düzeneği modülleri (setup.py DUZENEK) engellenmişken içe aktarılır; hiçbiri torch, piper ya da düzenek
+1. Çekirdek modüller deney düzeneği paketi (ulag_duzenek) engellenmişken içe aktarılır; hiçbiri torch, piper ya da düzenek
    modülü yüklemez (kurulan pakette bu modüller yok).
 2. Yeni çekirdek modüller eski adlarla da erişilebilir (deney betikleri bozulmaz): filemic.Player is ses.Player, fakesys.TurnHost is
    oturum.TurnHost, tts.PiperTTS → ulag_piper.motor.PiperTTS.
-3. ulag/ayar.py çözüm sırası: ortam değişkeni > ayar dosyası > geliştirme varsayılanı (ulag/_gelistirme.py; yalnız yol varsa) > None.
+3. ulag/ayar.py çözüm sırası: ortam değişkeni > ayar dosyası > geliştirme varsayılanı (ulag_duzenek/_gelistirme.py; yalnız yol varsa) > None.
    Temiz yayın deposunda (düzenek modülleri yok) 2. maddenin eski ad denetimleri atlanır.
 4. Kurulan pakette dosya listesi: düzenek modülleri yok, ara katman kaynağı ve başlıklar var (tekerlek yerelde, indirmesiz kurulur).
 """
@@ -17,23 +17,23 @@ CEKIRDEK = ["ulag", "ulag.ayar", "ulag.paket", "ulag.events", "ulag.bus", "ulag.
             "ulag.tts_eklenti", "ulag.mesajlar", "ulag.asistan", "ulag.run", "ulag.kur", "ulag.__main__"]
 
 
-# Araştırma deposunda durup dağıtıma girmeyen modüller. Temiz yayın deposunda bu dosyalar hiç yok (setup.py de yok).
+# Araştırma deposunda durup dağıtıma girmeyen modüller: ayrı paket ulag_duzenek/ (22 Ara ad kararı; temiz yayın deposunda hiç yok).
 DUZENEK = {"fakesys", "filemic", "metrics", "brain_hf", "ear", "prosody", "_gelistirme"}
 
 
 def duzenek():
-    p = os.path.join(ROOT, "setup.py")
-    if os.path.exists(p):
-        src = open(p, encoding="utf-8").read()
-        assert set(eval(src.split("DUZENEK = ", 1)[1].split("#")[0].strip())) == DUZENEK, "setup.py DUZENEK ile test listesi ayrıştı"
+    d = os.path.join(ROOT, "ulag_duzenek")
+    if os.path.isdir(d):                                                       # ayrım klasörle: çekirdekte düzenek modülü yok
+        assert {os.path.splitext(f)[0] for f in os.listdir(d) if f.endswith(".py")} - {"__init__"} == DUZENEK, os.listdir(d)
+    assert not [m for m in DUZENEK if os.path.exists(os.path.join(ROOT, "ulag", m + ".py"))], "çekirdekte düzenek modülü"
     return sorted(DUZENEK)
 
 
 def main():
     n = 0
     D = duzenek()
-    arastirma = os.path.exists(os.path.join(ROOT, "ulag", "filemic.py"))       # araştırma deposu mu, temiz yayın deposu mu
-    kod = ("import sys\n" + "".join(f"sys.modules['ulag.{m}'] = None\n" for m in D) + "import importlib\n"
+    arastirma = os.path.isdir(os.path.join(ROOT, "ulag_duzenek"))            # araştırma deposu mu, temiz yayın deposu mu
+    kod = ("import sys\nsys.modules['ulag_duzenek'] = None\n" + "import importlib\n"
            + "".join(f"importlib.import_module({m!r})\n" for m in CEKIRDEK)
            + "bad = sorted(k for k in sys.modules if k.split('.')[0] in ('torch', 'piper', 'ulag_piper', 'transformers', 'librosa'))\n"
            + "print('YUKLENEN:', bad)\n")
@@ -43,7 +43,7 @@ def main():
 
     from ulag import ses, oturum, tts
     if arastirma:
-        from ulag import filemic, fakesys
+        from ulag_duzenek import filemic, fakesys
         assert filemic.Player is ses.Player and filemic.ClientDSP is ses.ClientDSP and filemic.load_wav is ses.load_wav; n += 1
         assert fakesys.TurnHost is oturum.TurnHost and fakesys.MicSink is oturum.MicSink and fakesys.PROFILE_CLIENT is oturum.PROFILE_CLIENT; n += 1
     from ulag_piper import motor
@@ -79,7 +79,7 @@ def main():
     whl = glob.glob(os.path.join(out, "*.whl")); assert len(whl) == 1, whl
     adlar = set(zipfile.ZipFile(whl[0]).namelist())
     assert not [a for a in adlar if a.startswith("ulag/") and os.path.splitext(os.path.basename(a))[0] in D], sorted(adlar)
-    assert not [a for a in adlar if a.endswith(".so") or a.startswith("ulag_piper/")], sorted(adlar)
+    assert not [a for a in adlar if a.endswith(".so") or a.startswith(("ulag_piper/", "ulag_duzenek/"))], sorted(adlar)
     for g in ("ulag/brain_shim.c", "ulag/_llama_b11972/llama.h", "ulag/_llama_b11972/LICENSE", "ulag/asistan.py", "ulag/kur.py",
               "ulag/oturum.py", "ulag/ses.py"):
         assert g in adlar, g

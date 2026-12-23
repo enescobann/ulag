@@ -138,6 +138,8 @@ ulag --aec yok              # yankı gidericiyi kapatır (kulaklıkla kullanım)
 ulag --metin                # tam metin kipi: ses açılmaz, uçbirimde yazışılır
 ulag sunucu                 # OpenAI Realtime uyumlu WebSocket sunucusu (aşağıda)
 ulag denetle [DİZİN]        # kurulumu ya da yalnız bir model paketini denetler
+ulag --hafiza kapali        # bu oturum hafızaya ne yazar ne okur
+ulag hafiza goster          # hafızadaki oturumlar (ayrıca: sil <id>, sil --hepsi, disa-aktar <dosya>)
 ```
 
 Sistem açıldığında "hazır" yazar. Uçbirimde kullanılan tuşlar:
@@ -159,6 +161,22 @@ Her oturum `~/.local/share/ulag/kayitlar/<zaman>/` altına yazılır (`--cikti` 
 | `events.jsonl` | Oturumun zaman damgalı olay kaydı (tanınan kelimeler, asistanın kararları, çalma) |
 | `mesajlar.json` | Sohbet geçmişi, OpenAI sohbet mesajı biçiminde |
 | ses dosyaları | Yalnız `--kayit 1` ile: mikrofon ve hoparlör sinyalleri |
+
+### Hafıza
+
+Oturumlar arası hafıza varsayılan açıktır ve yalnız bu bilgisayarda tutulur: `~/.local/share/ulag/hafiza/` (Windows'ta
+`%LOCALAPPDATA%\ulag\hafiza`). Her oturumun sohbet dökümü (yalnız metin; ses saklanmaz) oturum kapanınca buraya yazılır ve 60 gün sonra
+silinir. Beynin bağlamı uzun sohbetlerde kırpılsa da döküm oturumun tamamını içerir.
+
+```bash
+ulag hafiza goster                 # oturumlar ve kayıtlar
+ulag hafiza sil 20261222-190500    # bir oturumu sil
+ulag hafiza sil --hepsi            # her şeyi sil
+ulag hafiza disa-aktar hafiza.json # tamamını tek dosyaya yaz
+ulag --hafiza kapali               # bu oturum hafızaya ne yazar ne okur
+```
+
+Hafızadaki her değişiklik (içerik değil: ne ve ne zaman) `degisiklik.jsonl`'a yazılır.
 
 ### Python arayüzü
 
@@ -187,7 +205,7 @@ with Asistan(ses=False) as a:
 
 | Yöntem | İşlev |
 |---|---|
-| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None, ses=True, d_ek_ms=None)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir. `ses=False`: tam metin kipi. `d_ek_ms`: döngü gecikmesi düzeltmesi (ms); verilmezse `ulag gecikme` kaydı |
+| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None, ses=True, d_ek_ms=None, hafiza=True)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir. `ses=False`: tam metin kipi. `d_ek_ms`: döngü gecikmesi düzeltmesi (ms); verilmezse `ulag gecikme` kaydı. `hafiza`: `True` varsayılan dizin, dizin yolu, `False` kapalı |
 | `baslat()`, `durdur()` | Süreçleri başlatır / temiz biçimde kapatır. Nesne bağlam yöneticisi (`with`) olarak da kullanılabilir |
 | `dinleme("ac" \| "kapat")` | Dinlemeyi açar ya da kapatır |
 | `bas()`, `birak()` | Bas-konuş |
@@ -195,6 +213,7 @@ with Asistan(ses=False) as a:
 | `yaz(metin, kes=False)` | Yazılı söz. Asistan ya da kullanıcı konuşuyorsa bekler, sıra boşalınca söz sonu beklemesi olmadan cevaplanır. `kes=True` asistanın o anki cevabını keser |
 | `olaylar(tur=None, takip=True)` | `events.jsonl` satırlarını sözlük olarak verir; `takip=True` iken sistem çalıştıkça yenilerini bekler |
 | `mesajlar()` | Sohbet geçmişi (`role`, `content`) |
+| `hafiza()`, `unut(kimlik)` | Hafızanın tamamı (sözlük); bir oturumu ya da kaydı siler |
 | `calisiyor()`, `bekle()` | Sistemin çalışıp çalışmadığı; çıkışı bekleyip çıkış kodunu döndürür |
 
 Olaylar sözlük olarak verilir; `type` alanı olayın türünü, `body` alanı içeriğini taşır. Örneğin `decision` olayları asistanın
@@ -245,6 +264,7 @@ Yollar önce ortam değişkenlerinden, sonra `$XDG_CONFIG_HOME/ulag/ayar.json` (
 | `llama_dizini` | `ULAG_LLAMA_DIZINI` | llama.cpp b11972 paylaşımlı kütüphaneleri (`libllama.so`, `libggml*.so`; Windows'ta `llama.dll`, `ggml*.dll`) |
 | `shim` | `ULAG_SHIM` | Derlenmiş beyin katmanı (`libbrain_shim.so`; Windows'ta `brain_shim.dll`) |
 | `piper_ses` | `ULAG_PIPER_SES` | Piper ses modeli (`.onnx`; yanında aynı adlı `.onnx.json`) |
+| `hafiza_dizini` | `ULAG_HAFIZA_DIZINI` | Oturumlar arası hafızanın dizini |
 
 Model paketi her açılışta sağlama toplamlarıyla denetlenir; `ULAG_PAKET_DENETIM=boyut` yalnız dosya boyutlarını denetler.
 
@@ -314,6 +334,7 @@ ulag kur && ulag denetle
 | `ulag/server.py`, `ulag/oturum.py`, `ulag/turn.py`, `ulag/ear_sherpa.py`, `ulag/tts.py`, `ulag/norm.py`, `ulag/tts_eklenti.py` | Sunucu: konuşma tanıma, sıra yönetimi, sentez için metin hazırlama |
 | `ulag/brain.py`, `ulag/brain_p3.py`, `ulag/brain_shim.c` | Beyin: llama.cpp bağlantısı |
 | `ulag/events.py`, `ulag/bus.py`, `ulag/mesajlar.py` | Olay şeması, süreçler arası taşıma, sohbet geçmişi |
+| `ulag/hafiza.py` | Oturumlar arası hafıza |
 | `ulag_piper/` | Ses eklentisi |
 
 Testler pytest gerektirmez:
@@ -327,5 +348,6 @@ python tests/test_metin_kipi.py    # tam metin kipi uçtan uca (kurulum ve GPU g
 python tests/test_ws.py            # WebSocket sunucusu uçtan uca (kurulum, GPU ve [sunucu] eki gerekir)
 python tests/test_paket.py         # model paketi yükleyicisi (kurulu model paketi gerekir)
 python tests/test_mesajlar.py      # sohbet geçmişi (kurulu model paketi gerekir)
+python tests/test_hafiza.py        # hafıza dizini, saklama, silme ve dışa aktarma (GPU ve model gerekmez)
 python tests/test_tts_eklenti.py   # ses eklentisinin süreç içi sentezle aynı sesi ürettiği (eklenti ve Piper sesi gerekir)
 ```
