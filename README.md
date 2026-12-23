@@ -274,8 +274,11 @@ with Asistan(ses=False, araclar=[alarm_kur, mesaj_gonder]) as a:
 - **Türler.** `str`, `int`, `float`, `bool`; `Zaman` (ör. "yarın sabah yedi buçuk" → ISO 8601), `Tarih` (gün), `Sure` (ör. "beş dakika"
   → saniye). Türkçe zaman ve süre ifadelerini kod çözer, model değil. OpenAI biçiminde bir tanım sözlüğü ve işlev de verilebilir.
 - **Akış.** Dil modeli çağrıyı biçim kuralına (dilbilgisi) bağlı yazar; çağrı seslendirilmez. Cevap yalnız çağrıdan oluşuyorsa asistan
-  "Bir saniye." der. Araç, cevap kesilmeden bitip sohbet geçmişine yazıldıktan sonra `Asistan`'ın sürecinde çalışır; kullanıcının araya
+  "Bir saniye." der; yalnız hızlı araçlar çağrıldıysa demez ve sonuç hemen söylenir. Araç, cevap kesilmeden bitip sohbet geçmişine yazıldıktan sonra `Asistan`'ın sürecinde çalışır; kullanıcının araya
   girdiği cevaptaki çağrı yürütülmez. Sonuç modele döner ve asistan onu söyler.
+- **Hızlı ve yavaş araç.** `@arac(hizli=True)`: yürütmesi yarım saniyenin altında kalan, ağa çıkmayan araçlar (saat, hesap gibi).
+  Dolgu kararı araç çalışmadan önce verildiği için hız araç tanımında bildirilir; işaretsiz araç yavaş sayılır. Hızlı işaretli bir araç
+  700 ms'yi aşarsa uyarı yazılır.
 - **Onay.** `onay=True` araçta ilk çağrı yürütülmez; asistan kullanıcıya sorar, "evet" gibi bir onaydan sonra yürütülür.
 - **Geçmiş.** `mesajlar()` çağrıları OpenAI biçiminde verir: asistan mesajında `tool_calls`, sonuçlar `role: "tool"`.
 - `arac_ekle(islev)`, `arac_sil(ad)`: değişiklik bir sonraki `baslat()`'ta geçerli olur.

@@ -247,7 +247,7 @@ def _dok_parcala(dok, adlar=()):
     return " ".join(ac), par
 
 
-def arac(f=None, *, ad=None, aciklama=None, yan_etki="yazma", onay=False, kural=None, gelecek=False):
+def arac(f=None, *, ad=None, aciklama=None, yan_etki="yazma", onay=False, kural=None, gelecek=False, hizli=False):
     """Bir Python işlevini araç olarak işaretle (tanım tür ipuçlarından ve belge metninden):
 
         @arac(onay=True)
@@ -257,9 +257,10 @@ def arac(f=None, *, ad=None, aciklama=None, yan_etki="yazma", onay=False, kural=
                 metin: mesajın metni\"\"\"
 
     yan_etki "okuma" (hava durumu gibi; ileride kullanıcı konuşurken önden yürütülebilir) | "yazma". onay: yürütmeden önce kullanıcıya
-    sorulur. gelecek: zaman argümanında geçmiş saat ertesi güne kayar (alarm gibi)."""
+    sorulur. gelecek: zaman argümanında geçmiş saat ertesi güne kayar (alarm gibi). hizli: yürütme ~yarım saniyeden kısa (ağ yok); cevap
+    yalnız hızlı araç çağrısıysa "Bir saniye." dolgusu söylenmez (23 Ara). İşaretsiz araç yavaş sayılır (dolgulu; güvenli taraf)."""
     def sar(fn):
-        fn.__ulag_arac__ = dict(ad=ad, aciklama=aciklama, yan_etki=yan_etki, onay=onay, kural=kural, gelecek=gelecek)
+        fn.__ulag_arac__ = dict(ad=ad, aciklama=aciklama, yan_etki=yan_etki, onay=onay, kural=kural, gelecek=gelecek, hizli=hizli)
         return fn
     return sar(f) if f is not None else sar
 
@@ -282,6 +283,7 @@ def islevden_tanim(fn):
                                           "parameters": {"type": "object", "properties": pr, "required": zorunlu}}}
     u = {k: m[k] for k in ("yan_etki", "onay", "kural") if m.get(k)}
     if m.get("gelecek"): u["zaman"] = "gelecek"
+    u["hiz"] = "hizli" if m.get("hizli") else "yavas"
     if u: t["ulag"] = u
     return t
 

@@ -435,6 +435,11 @@ class Server:
         if a.o_lead is not None: kw["o_lead"] = a.o_lead
         if getattr(a, "merge_punct", 0) and self.profile != "s0a": kw["merge_punct"] = True   # seçenek (bütünleştirme); varsayılan kapalı
         if getattr(a, "ch1", None) and self.profile != "s0a": kw["ch1"] = int(a.ch1)      # S3 kapısı: ilk parça 2 / 4 kelime (varsayılan 2)
+        ay = os.environ.get("ULAG_ARACLAR_YOLU")                          # S9: hızlı araçlar dolgusuz (23 Ara)
+        if ay and os.path.exists(ay) and self.profile != "s0a":
+            from . import arac as A
+            hz = tuple(sorted(t["function"]["name"] for t in A.yukle(ay) if (t.get("ulag") or {}).get("hiz") == "hizli"))
+            if hz: kw["arac_hizli"] = hz
         if self.profile == "s0a":
             kw.setdefault("W_A", 700); kw.setdefault("W_B", 700); kw.setdefault("W_C", 700); kw.setdefault("o_lead", 1024)
             return T.Policy(**kw)

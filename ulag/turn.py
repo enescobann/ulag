@@ -178,8 +178,12 @@ class Policy:
     g20_ms: int = 700                              # G20 / G21: DURAKLADI-GEÇ'te ses bu kadar ms'yi aşarsa iptal (G21), içinde bittiyse devam adayı
     g22_ms: int = 600                              # G22: ses bitti, bu kadar ms içinde kelime yok → resume
     cut_mark: str = "…"                            # G21: kesilen cevabın duyulan önekinden sonra bağlama yazılan işaret (§4.11 madde 5)
+    # S9 (23 Ara, kullanıcı: "Hızlı ve yavaş araç farkı ayrılsın"): hızlı araç adları. Cevap yalnız bu araçların çağrısıysa dolgu
+    # ("Bir saniye.") söylenmez: boş parça çalınıp hemen commit edilir, sonuç cevabı gecikmesiz gelir. Öteki (yavaş / işaretsiz) araçlar dolgulu.
+    arac_hizli: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, "arac_hizli", tuple(self.arac_hizli or ()))     # JSON'dan liste gelir (session.json)
         if self.profile not in PROFILES: raise ValueError(f"bilinmeyen profil {self.profile!r} {PROFILES}")
         if self.prosody_on or self.bc_ladder:      # sessizce yok sayılan bayrak olmasın (S5: ikisi de uygulanmadı)
             raise ValueError("prosody_on / bc_ladder S5'te uygulanmadı (PLAN §1: bayraklar kapalı)")
@@ -570,9 +574,15 @@ def gorunur(text):
     return text if i < 0 else text[:i].rstrip()
 
 
-def _bos_parca(text):
-    """Metin boş bittiyse tek parça: araç çağrısı varsa ARAC_DOLGU, yoksa 76'nın "Evet."i."""
-    if ARAC_AC in text: return [{"chunk": 0, "text": ARAC_DOLGU, "n_words": 2, "last": True, "why": "arac"}]
+_FN = re.compile(r"<function=([^>\s]+)>")
+
+
+def _bos_parca(text, hizli=()):
+    """Metin boş bittiyse tek parça: araç çağrısı varsa ARAC_DOLGU (bütün çağrılar hızlı araçsa boş parça: dolgu yok), yoksa "Evet."."""
+    if ARAC_AC in text:
+        ad = _FN.findall(text)
+        if ad and all(x in hizli for x in ad): return [{"chunk": 0, "text": "", "n_words": 0, "last": True, "why": "arac_hizli"}]
+        return [{"chunk": 0, "text": ARAC_DOLGU, "n_words": 2, "last": True, "why": "arac"}]
     return [{"chunk": 0, "text": "Evet.", "n_words": 1, "last": True, "why": "empty"}]
 
 
@@ -747,7 +757,7 @@ def _t0_gp(s, ev):                                 # KONUŞ + brain_out
     done = bool(eog) or gen_n >= s.pol.max_reply
     ch = recut(gorunur(text), s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
     if done:
-        if not ch: new = _bos_parca(text)                                                              # 76 _finish_text
+        if not ch: new = _bos_parca(text, s.pol.arac_hizli)                                                              # 76 _finish_text
         elif not new: new = [{"chunk": s.n_chunks, "text": "", "n_words": 0, "last": True, "why": "son_isaret"}]
         new[-1]["last"] = True
     s1 = dc.replace(s, gen_inflight=False, text=text, gen_n=gen_n, text_done=done, n_chunks=s.n_chunks + len(new),
@@ -970,7 +980,7 @@ def _s3_bout(s, ev):                               # (dal) + brain_out: GPh
     done = bool(eog) or gen_n >= s.pol.max_reply
     ch = recut(gorunur(text), s.pol, final=done); new = [dict(c) for c in ch[s.n_chunks:]]
     if done:
-        if not ch: new = _bos_parca(text)
+        if not ch: new = _bos_parca(text, s.pol.arac_hizli)
         elif not new: new = [{"chunk": s.n_chunks, "text": "", "n_words": 0, "last": True, "why": "son_isaret"}]
         new[-1]["last"] = True
     s1 = dc.replace(s, gen_inflight=False, text=text, gen_n=gen_n, text_done=done, n_chunks=s.n_chunks + len(new),

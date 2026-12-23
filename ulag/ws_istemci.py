@@ -109,15 +109,23 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
 
     def _cevap_basla(k):
         if st["resp"] is not None: _cevap_bitir("cancelled")
-        r = {"sys": k, "id": kid("resp"), "item": kid("item"), "metin": [], "out": [], "basladi": False}
+        r = {"sys": k, "id": kid("resp"), "item": kid("item"), "metin": [], "out": [], "basladi": False, "bek": []}
         st["resp"] = r; onceki = st["kelime"].pop(k, [])
-        ws_gonder({"type": "response.created", "response": {"id": r["id"], "object": "realtime.response", "status": "in_progress", "output": []}})
-        ws_gonder({"type": "response.output_item.added", "response_id": r["id"], "output_index": 0,
-                   "item": {"id": r["item"], "object": "realtime.item", "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
         for t in onceki: _metin_ekle(r, t)                  # play'den önce gelen (tutulan) parçaların kelimeleri
         st["kelime"].clear()
 
+    def _duyur_basla(r):
+        """response.created / output_item.added ilk kelime ya da ilk duyulur sesle gider (S9, 23 Ara): hızlı araç çağrısının boş parçası
+        (dolgusuz) istemciye içi boş bir cevap olarak görünmesin. O ana dek biriken sessizlik ardından gönderilir."""
+        if r["basladi"]: return
+        r["basladi"] = True
+        ws_gonder({"type": "response.created", "response": {"id": r["id"], "object": "realtime.response", "status": "in_progress", "output": []}})
+        ws_gonder({"type": "response.output_item.added", "response_id": r["id"], "output_index": 0,
+                   "item": {"id": r["item"], "object": "realtime.item", "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+        for x in r.pop("bek", []): ses_gonder(r, x)
+
     def _metin_ekle(r, t):
+        _duyur_basla(r)
         r["metin"].append(t)
         ws_gonder({"type": "response.output_audio_transcript.delta", "response_id": r["id"], "item_id": r["item"],
                    "output_index": 0, "content_index": 0, "delta": t + " "})
@@ -130,6 +138,7 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
         if r is None: return
         st["resp"] = None
         if r["out"]: ses_gonder(r, np.concatenate(r["out"]), son=True); r["out"] = []
+        if not r["basladi"]: return                         # ses de kelime de gelmedi (boş parça): istemciye cevap yok
         tr = " ".join(r["metin"]).strip()
         ws_gonder({"type": "response.output_audio.done", "response_id": r["id"], "item_id": r["item"], "output_index": 0, "content_index": 0})
         ws_gonder({"type": "response.output_audio_transcript.done", "response_id": r["id"], "item_id": r["item"], "output_index": 0,
@@ -144,6 +153,9 @@ async def run_ws(sock, out, profile="s6", host="127.0.0.1", port=8790, kontrol=N
     out_rs = soxr.ResampleStream(SR, WS_SR, 1, dtype="int16")
 
     def ses_gonder(r, x16, son=False):
+        if not r["basladi"]:
+            if not np.any(x16): r["bek"].append(x16); return
+            _duyur_basla(r)
         y = out_rs.resample_chunk(x16.astype(np.int16), last=False)
         if len(y):
             st["out_n"] += len(y)

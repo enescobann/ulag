@@ -166,9 +166,12 @@ class Asistan:
                     self._onay_bekleyen.discard(ad)
                     y = self.araclar.yurut({"ad": ad, "arg": arg}) if r else {"durum": "iptal", "not": "Kullanıcı onaylamadı; işlem yapılmadı."}
         else: y = self.araclar.yurut({"ad": ad, "arg": arg})
+        ms = round(1000 * (time.perf_counter() - t0), 1); kayit = {"t": time.time(), "ad": ad, "arg": arg, "sonuc": y, "ms": ms}
+        if ms > 700 and (self.araclar.ust(ad) or {}).get("hiz") == "hizli":     # hızlı denen araç dolgusuz; geç kalırsa sessizlik uzar
+            kayit["uyari"] = "hızlı işaretli araç 700 ms'yi aştı (dolgusuz yolda sessizlik); araç hizli=False olmalı"
+            print(f"ulag: uyarı: '{ad}' hızlı işaretli ama {ms:.0f} ms sürdü", file=sys.stderr)
         with open(self.cikti + ".araclar.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"t": time.time(), "ad": ad, "arg": arg, "sonuc": y, "ms": round(1000 * (time.perf_counter() - t0), 1)},
-                                ensure_ascii=False, default=str) + "\n")
+            fh.write(json.dumps(kayit, ensure_ascii=False, default=str) + "\n")
         return y
 
     def bekle(self, timeout=None):

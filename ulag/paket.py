@@ -112,7 +112,7 @@ def yukle(kok, denetim="tam"):
     if hashlib.sha256(ist.get("metin", "").encode()).hexdigest()[:16] != ist.get("sha256"):
         raise PaketHatasi("sistem istemi sağlama toplamı tutmuyor")
     kod = politika(m["ayarlar"]["profil"]); pk = m["ayarlar"]["politika"]
-    farkli = sorted(k for k in set(kod) | set(pk) if k != "sys_text" and kod.get(k) != pk.get(k))
+    farkli = sorted(k for k in set(kod) | set(pk) if k not in ("sys_text", "arac_hizli") and kod.get(k) != pk.get(k))   # oturum ayarları (S9: araçlar)
     if farkli:
         raise PaketHatasi("paketin sıra ayarları bu kod sürümüyle uyuşmuyor (paket başka sürümle üretilmiş; paket_yap ile yeniden üretin): "
                           + ", ".join(f"{k}: paket {pk.get(k)!r} / kod {kod.get(k)!r}" for k in farkli[:12]))

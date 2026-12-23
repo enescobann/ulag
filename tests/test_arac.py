@@ -60,7 +60,7 @@ def mesaj_gonder(kisi: str, metin: str): return {"gonderildi": True}
 K = AR.AracKaydi([alarm_kur, mesaj_gonder])
 t = K.tanimlar()[0]
 assert t["function"]["parameters"] == {"type": "object", "properties": {"zaman": {"type": "string", "format": "date-time", "description": "alarmın çalacağı an"},
-       "etiket": {"type": "string", "description": "alarmın adı"}}, "required": ["zaman"]} and t["ulag"] == {"yan_etki": "yazma", "zaman": "gelecek"}, t; n += 1
+       "etiket": {"type": "string", "description": "alarmın adı"}}, "required": ["zaman"]} and t["ulag"] == {"yan_etki": "yazma", "zaman": "gelecek", "hiz": "yavas"}, t; n += 1
 assert K.yurut({"ad": "alarm_kur", "arg": {"zaman": "yedi buçuk"}}, S) == {"kuruldu": "2026-12-24T07:30", "etiket": ""}; n += 1   # geçmiş saat → yarın
 assert "hata" in K.yurut({"ad": "alarm_kur", "arg": {"zaman": "bir ara"}}, S) and "hata" in K.yurut({"ad": "yok", "arg": {}}) \
        and "eksik" in K.yurut({"ad": "mesaj_gonder", "arg": {"kisi": "Ali"}})["hata"]; n += 1
@@ -82,4 +82,21 @@ t = "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nalarm<|im_end|>\n<|im_st
 m = MS.bol(t)
 assert m[2]["content"] == "Tamam." and m[2]["tool_calls"][0]["function"] == {"name": "alarm_kur", "arguments": '{"zaman": "yedi"}'} \
        and m[3] == {"role": "tool", "tool_call_id": m[2]["tool_calls"][0]["id"], "content": '{"kuruldu": "x"}'} and m[4]["content"] == "Kurdum."; n += 1
+# 6) hızlı / yavaş araç (23 Ara): yalnız hızlı araç çağrısında dolgu yok (boş ilk parça); işaretsiz araç yavaş
+assert TU._bos_parca("<tool_call>\n<function=saat_tarih>\n</function>\n</tool_call>", ("saat_tarih",))[0]["text"] == ""; n += 1
+assert TU._bos_parca("<tool_call>\n<function=saat_tarih>\n</function>\n</tool_call>\n<tool_call>\n<function=hava_durumu>", ("saat_tarih",))[0]["text"] == TU.ARAC_DOLGU; n += 1
+assert TU.Policy(profile="s6", arac_hizli=["a"]).arac_hizli == ("a",); n += 1
+
+
+def _saat():
+    """Saati verir."""
+
+
+def _hava(sehir: str):
+    """Hava durumu.
+        sehir: şehir"""
+
+
+KH = AR.AracKaydi([AR.arac(hizli=True)(_saat), _hava])
+assert [t["ulag"]["hiz"] for t in KH.tanimlar()] == ["hizli", "yavas"], KH.tanimlar(); n += 1
 print(f"test_arac: {n}/{n} geçti")
