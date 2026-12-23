@@ -27,11 +27,11 @@ class AsistanHatasi(RuntimeError):
 
 class Asistan:
     def __init__(self, paket=None, profil=None, mikrofon="canli", cikti=None, kip="ac", aec="livekit", tts="eklenti", kayit=False,
-                 sure_s=0.0, python=None, klavye=False, cihaz=None, ses=True, port=8790):
+                 sure_s=0.0, python=None, klavye=False, cihaz=None, ses=True, port=8790, d_ek_ms=None):
         from . import paket as P, ayar
         paket = paket or ayar.yol("paket")                                  # S10f: `ulag kur` ayarı; yoksa paketsiz (geliştirme yolları)
         self.paket = P.yukle(paket) if paket else None                     # erken ve açık hata (bozuk paket başlatılmaz)
-        self.cihaz = cihaz
+        self.cihaz = cihaz; self.d_ek_ms = d_ek_ms                       # d_ek_ms None: `ulag gecikme` kaydı (aygıta göre)
         self.profil = profil or (self.paket.profil if self.paket else "s6")
         if self.paket and self.profil != self.paket.profil:
             raise AsistanHatasi(f"profil {self.profil} paketin profiliyle ({self.paket.profil}) uyuşmuyor")
@@ -57,6 +57,7 @@ class Asistan:
             cmd += ["--mic", "canli", "--canli_kip", self.kip, "--canli_aec", self.aec, "--canli_kayit", str(int(self.kayit)),
                     "--canli_max_s", str(self.sure_s), "--canli_kontrol", self.kontrol]
             if self.cihaz is not None: cmd += ["--canli_device", str(self.cihaz)]
+            if self.d_ek_ms is not None: cmd += ["--canli_d_ek_ms", str(float(self.d_ek_ms))]
         elif self.mikrofon == "ws":                                          # S11b: ses WebSocket'ten (OpenAI Realtime uyumlu)
             import importlib.util
             if importlib.util.find_spec("websockets") is None:

@@ -278,6 +278,8 @@ def run(a):
                    "--kip", a.canli_kip, "--max_s", str(a.canli_max_s), "--kayit", str(a.canli_kayit)]
         if a.canli_device: p1_args += ["--device", a.canli_device]
         if a.canli_enjekte: p1_args += ["--enjekte", os.path.abspath(a.canli_enjekte)]
+        if a.canli_sifir_giris: p1_args += ["--sifir_giris", "1"]                              # S8 kuru koşu: odanın sesi yok
+        if a.canli_d_ek_ms is not None: p1_args += ["--d_ek_ms", str(a.canli_d_ek_ms)]        # S0b 83: ölçülen − kestirilen D (yoksa istemci ayardan okur)
         if a.canli_kontrol: p1_args += ["--kontrol", a.canli_kontrol]                       # S10c: kütüphane denetim soketi
         meta["secenekler"].update(canli={"aec": a.canli_aec, "kip": a.canli_kip, "device": a.canli_device, "max_s": a.canli_max_s, "kayit": a.canli_kayit})
     logs = {k: open(os.path.join(out, f"{k}.log"), "w", encoding="utf-8") for k in ("p1", "p2", "p3")}
@@ -338,6 +340,8 @@ def build_parser():
     ap.add_argument("--canli_max_s", type=float, default=0.0, help="canlı oturumun en uzun süresi (0 = q'ya basılana dek)")
     ap.add_argument("--canli_enjekte", default="", help="düzenek: 16 kHz wav mikrofona eklenir (kullanıcısız tam yük testi)")
     ap.add_argument("--canli_kontrol", default="", help="S10c: istemcinin denetim soketi (ulag.asistan)")
+    ap.add_argument("--canli_d_ek_ms", type=float, default=None, help="S0b 83: döngü gecikmesi düzeltmesi (ms; chirp ölçümü − PortAudio kestirimi). Verilmezse `ulag gecikme` kaydı")
+    ap.add_argument("--canli_sifir_giris", type=int, default=0, choices=[0, 1], help="S8 kuru koşu: gerçek mikrofon yerine sıfır (oda sesi kaydedilmez)")
     ap.add_argument("--canli_kayit", type=int, default=1, choices=[0, 1], help="mic_ham/mic/out.wav kaydı (kullanıcı sesi; git dışı)")
     ap.add_argument("--part", default=""); ap.add_argument("--out", required=True)
     ap.add_argument("--mock", action="store_true", help="sahte kulak / beyin / TTS (87 validate)"); ap.add_argument("--mock_vad", action="store_true")

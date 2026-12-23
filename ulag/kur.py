@@ -308,6 +308,9 @@ def denetle(paket_tam=True):
         gi, go = sd.default.device
         ad = lambda i: sd.query_devices(i)["name"] if i is not None and i >= 0 else "yok"
         satir(True, "ses aygıtları", f"giriş: {ad(gi)} · çıkış: {ad(go)}")
+        from .cihaz import aygit_kimligi
+        dek, kay = ayar.d_ek_oku(*aygit_kimligi(ad(gi), ad(go))[:2])
+        satir(kay is not None, "gecikme düzeltmesi", f"{dek:+.1f} ms ({kay})" if kay else "ölçülmedi → ulag gecikme (hoparlörle kullanımda önerilir)", zorunlu=False)
     except Exception as e:
         satir(False, "ses aygıtları", f"PortAudio açılamadı ({e})" + ("" if WIN else "; sudo apt install libportaudio2"))
     gpu = _nvidia(); satir(bool(gpu), "NVIDIA", gpu or "nvidia-smi yok")

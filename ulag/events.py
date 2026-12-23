@@ -247,7 +247,7 @@ TYPES = {
                                          n_on=Int(1), n_off=Int(1), hyst=Bool(), win=Int(1)),
                                  a_est=Str(), o_clock=Str(), gt_t0=Opt(Str()),
                                  _opt=dict(profile=Enum(*PROFILES), play_wait_ms=F0(), guard=Bool(), early=Bool(), echo=Str(), aec=Str(), barge=Bool(),
-                                           mic=Str(), kip=Str(), cihaz=Str()))),   # S0b (26 Kas): canlı istemci; cihaz = JSON metni
+                                           mic=Str(), kip=Str(), cihaz=Str(), d_ek_ms=Num()))),   # S0b (26 Kas): canlı istemci; cihaz = JSON metni. d_ek_ms (22 Ara): chirp ölçümü − PortAudio kestirimi, işaretli
                 ext={"cfg": "S0a görev E (§3.5, §5.1: a_est'in pad'i ve her saatin tanımı kayda geçer): VAD ayarı, model (mock | onnx + "
                             "sha256), a_est / o / gt saat tanımları. S2 (PLAN §2.0 a, §2.3): isteğe bağlı profile (s0a | t0 | kayit), "
                             "play_wait_ms (sesi henüz gelmemiş sys için play'in bekleme süresi; 0 = S0a davranışı, hemen refuse) ve guard "

@@ -19,6 +19,10 @@ Dinlemeyi başlatma (KARARLAR 26 Kas: "aç-kapa ve bas konuş"; uyandırma sözc
 Denetim soketi (S10c; --kontrol YOL, kütüphane ulag.asistan kullanır): Unix soketine satır satır komut: ac | kapat | bas | birak | dur |
   yaz {"text": "...", "kes": false} (S11a: yazılı söz; istemci user_text olayını o anki ses saatiyle sunucuya yollar).
   bas / birak gerçek bas-konuştur (bırakış bildirilir; klavyedeki yineleme tahmini gerekmez). Her komuta "tamam <kip>\n" döner.
+  Rehberli kayıt aracı (S8, 9 Ara; scripts/s8_oturum.py): cal {"yol", "ad"} (16 kHz wav çıkışa karışır; yankı giderici referans olarak
+  görür), enjekte {"yol", "ad"} (16 kHz wav mikrofona eklenir; sahte kullanıcı), isaret {"ad", ...} (ses saatinde işaret; cevap
+  "tamam <a>"), olcum (son çağrıdan beri düzey JSON'u), durum (ses saati, kalan çalma / enjekte JSON'u). --sifir_giris: gerçek mikrofon
+  yerine sıfır (kuru koşu). Hepsi client.json'a (ek_log, isaretler) yazılır.
 Çıktı: DIR/<oturum>/client.json (cfg, cihaz, gecikme ve taşma sayıları, oynatma kaydı, kip değişimleri) ve --kayit 1 ise mic_ham.wav,
   mic.wav, out.wav (kullanıcı sesi: git dışında; CLAUDE.md §5).
 P1 modülü: torch içe aktarmaz.
@@ -142,7 +146,7 @@ def klavye(kapi, bitti, yaz, metin=None):
         tus.birak()
 
 
-def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None):
+def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None, ek=None):
     """S10c: denetim soketi (ayrı iş parçacığı). Satır başına bir komut; 'dur' → bitti. Bağlantılar sırayla kabul edilir.
     S11a: 'yaz {json}' → metin(text, kes) (yazılı söz)."""
     import socket
@@ -171,6 +175,11 @@ def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None):
                     except (ValueError, AttributeError, TypeError) as e:
                         c.sendall(f"hata yaz: {e}\n".encode())
                     continue
+                ad, _, arg = k.partition(" ")
+                if ek and ad in ek:                                         # S8 rehberli kayıt aracı (cal / enjekte / isaret / olcum / durum)
+                    try: c.sendall(f"tamam {ek[ad](arg)}\n".encode())
+                    except Exception as e: c.sendall(f"hata {ad}: {e}\n".encode())
+                    continue
                 r = kapi.komut(k)
                 c.sendall((f"tamam {r}" if r else f"hata bilinmeyen komut: {k}").encode() + b"\n")
                 if r: yaz(f"denetim: {k} → {r}")
@@ -189,7 +198,8 @@ def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None):
         s.close(); SI.adres_birak(yol)
 
 
-async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="ac", max_s=0.0, kayit=True, sess=None, pad_ms=30, enjekte=None, kontrol=None):
+async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="ac", max_s=0.0, kayit=True, sess=None, pad_ms=30, enjekte=None, kontrol=None,
+                     sifir_giris=False, d_ek_ms=None):
     from .vad_ort import StreamVAD
     loop = asyncio.get_running_loop()
     sess = sess or time.strftime("canli-%Y%m%d-%H%M%S"); E.set_session(sess)
@@ -239,11 +249,14 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
     if enjekte:                                                    # düzenek: kullanıcısız tam yük (72 / 76-R2)
         from .ses import load_wav
         inj, sr_ = load_wav(enjekte); assert sr_ == SR, f"{enjekte}: 16 kHz bekleniyor"; cfg.update(mic=f"canli+enjekte:{os.path.basename(enjekte)}")
-    mic = LiveMic(dsp.block, player, device=device, aec=aec, gate=kapi.acik, rec_dir=d if kayit else None, max_s=max_s, inject=inj)
+    if sifir_giris: cfg.update(mic="canli+sifir_giris")
+    mic = LiveMic(dsp.block, player, device=device, aec=aec, gate=kapi.acik, rec_dir=d if kayit else None, max_s=max_s, inject=inj,
+                  sifir_giris=sifir_giris, d_ek_ms=d_ek_ms)
     mic.start()
     if not await loop.run_in_executor(None, mic.ready.wait, 10):
         mic.stop("ısınma 10 s'de bitmedi"); raise RuntimeError(f"ses cihazı ısınmadı: {mic.err}")
     D_ms = mic.d_est_ms() or 0.0
+    if mic.d_ek_ms: cfg.update(d_ek_ms=float(mic.d_ek_ms))               # elle ya da `ulag gecikme` kaydından (kaynağı cihaz'da)
     cfg.update(cihaz=json.dumps(mic.dev_info, ensure_ascii=False))      # ısınma boşalmaları client.json'da (late.isinma_underruns)
     t0 = SI.simdi_ns() + 20_000_000
     cli.send(E.make("hello", {"ver": 1, "sr_dev": 48000, "sr_in": SR, "sr_out": SR, "block_ms": 10, "D_ms": float(D_ms), "t_sample": t0, "cfg": cfg}))
@@ -256,8 +269,27 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
         cli.send(E.make("user_text", body, src="client", a=a)); yazilar.append({"a": a, "t_ns": SI.simdi_ns(), **body})
         return "yaz"
 
+    isaretler = []                                                 # S8: [a, {ad, ...}]
+
+    def _wav(arg):
+        from .ses import load_wav
+        y = json.loads(arg); x, sr_ = load_wav(y["yol"])
+        if sr_ != SR: raise ValueError(f"{y['yol']}: 16 kHz bekleniyor ({sr_})")
+        return x, str(y.get("ad") or os.path.basename(y["yol"]))
+
+    def _cal(arg): x, ad = _wav(arg); mic.cal(x, ad); return f"cal {len(x)}"
+    def _enjekte(arg): x, ad = _wav(arg); mic.enjekte(x, ad); return f"enjekte {len(x)}"
+    def _isaret(arg):
+        y = json.loads(arg) if arg.strip() else {}
+        if not isinstance(y, dict): raise ValueError("isaret {json nesnesi}")
+        a = int(dsp.a); isaretler.append([a, y]); return str(a)
+    def _olcum(arg):
+        r = mic.olcum_al(); r["vad_konusma"] = bool(vad.speaking); return json.dumps(r, ensure_ascii=False)
+    def _durum(arg): return json.dumps({"a": int(dsp.a), "sistem_konusuyor": bool(player.active), "vad_konusma": bool(vad.speaking), **mic.ek_kalan()})
+    ek = {"cal": _cal, "enjekte": _enjekte, "isaret": _isaret, "olcum": _olcum, "durum": _durum}
+
     th = threading.Thread(target=klavye, args=(kapi, bitti, yaz, metin), daemon=True); th.start()
-    if kontrol: threading.Thread(target=kontrol_sunucu, args=(kontrol, kapi, bitti, yaz, metin), daemon=True).start()
+    if kontrol: threading.Thread(target=kontrol_sunucu, args=(kontrol, kapi, bitti, yaz, metin, ek), daemon=True).start()
     yaz(f"hazır · cihaz {mic.dev_info['in']} / {mic.dev_info['out']}{' (' + mic.dev_info['api'] + ')' if mic.dev_info.get('api') else ''}"
         f"{' · WASAPI açılamadı: ' + mic.dev_info['wasapi_hatasi'][:80] if mic.dev_info.get('wasapi_hatasi') else ''} · yankı giderici {aec} · kip {kip}")
     yaz("tuşlar: b basılı tut = bas-konuş (bırakınca dinleme kapanır) · boşluk = sürekli dinlemeyi aç/kapa · t = yazı yaz · q = çık")
@@ -289,7 +321,7 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
          "n_out": int(mic.n_out), "sure_s": round(mic.n_out / SR, 2), "late": mic.late_stats(), "kip_log": kapi.kayit(mic.t0_ns or t0), "kip_log_saat": "s, ilk mikrofon örneğinden (t0_ns_gercek)",
          "plays": plays, "placements": [{k: v for k, v in it.items() if k not in ("pcm", "chunks")} for it in player.log], "player": player.stats,
          "vad": dsp.vad_log, "audio_frames": dsp.frames, "audio_dropped": cli.audio_dropped, "rx_counts": dict(cnt),
-         "bus": cli.info(), "yazilar": yazilar, "rx": {"cols": ["type", "n", "t_send", "t_rx"], "rows": rx}, "kayit": bool(kayit)}
+         "bus": cli.info(), "yazilar": yazilar, "isaretler": isaretler, "ek_log": mic.ek_log, "rx": {"cols": ["type", "n", "t_send", "t_rx"], "rows": rx}, "kayit": bool(kayit)}
     json.dump(C, open(os.path.join(d, "client.json"), "w", encoding="utf-8"), ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
     json.dump({"profile": profile, "n": 1, "sessions": [{"k": 0, "id": sess, "sess": sess, "err": mic.err, "srv_gone": srv_gone,
                                                           "n_out": int(mic.n_out), "late": C["late"], "player": player.stats}]},
@@ -310,10 +342,13 @@ def main(argv=None):
     ap.add_argument("--kip", default="ac", choices=["ac", "kapali", "bas"])
     ap.add_argument("--max_s", type=float, default=0.0); ap.add_argument("--kayit", type=int, default=1, choices=[0, 1])
     ap.add_argument("--sess", default=None); ap.add_argument("--enjekte", default=None, help="düzenek: 16 kHz wav, mikrofona eklenir")
+    ap.add_argument("--sifir_giris", type=int, default=0, choices=[0, 1], help="S8 kuru koşu: gerçek mikrofon yerine sıfır")
+    ap.add_argument("--d_ek_ms", type=float, default=None, help="S0b 83: PortAudio'nun bildirmediği döngü gecikmesi (ms; chirp ölçümü − kestirim). Verilmezse `ulag gecikme` kaydı")
     ap.add_argument("--kontrol", default=None, help="S10c: denetim soketi yolu (ac | kapat | bas | birak | dur | yaz {json})")
     a = ap.parse_args(argv)
     dev = int(a.device) if a.device and a.device.isdigit() else a.device
-    C = asyncio.run(run_client(a.sock, a.out, profile=a.profile, aec=a.aec, device=dev, kip=a.kip, max_s=a.max_s, kayit=bool(a.kayit), sess=a.sess, enjekte=a.enjekte, kontrol=a.kontrol))
+    C = asyncio.run(run_client(a.sock, a.out, profile=a.profile, aec=a.aec, device=dev, kip=a.kip, max_s=a.max_s, kayit=bool(a.kayit), sess=a.sess, enjekte=a.enjekte, kontrol=a.kontrol,
+                               sifir_giris=bool(a.sifir_giris), d_ek_ms=a.d_ek_ms))
     print(json.dumps({"sess": C["sess"], "err": C["err"], "sure_s": C["sure_s"], "late": {k: C["late"].get(k) for k in ("islem_ms", "fifo_underrun", "in_overflow", "out_underflow")}}, ensure_ascii=False, default=str))
     return 0 if not C["err"] else 1
 

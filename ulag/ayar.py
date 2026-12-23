@@ -12,6 +12,9 @@ Anahtarlar:
   shim          libbrain_shim.so (ulag/brain_shim.c'den derlenir; `ulag kur` derler)
   piper_ses     Piper ses modeli (.onnx; yanında .onnx.json). Yalnız TTS eklentisi (ulag_piper) kullanır.
   sherpa_site   sherpa_onnx'un normal içe aktarımla bulunamadığı geliştirme ortamı için ek site-packages (kurulumda gerekmez)
+
+Yol olmayan tek ayar: aygıta göre döngü gecikmesi düzeltmesi (`ulag gecikme` ölçer ve yazar; d_ek_oku / d_ek_yaz). Ortamda
+ULAG_D_EK_MS verilirse her aygıt için o kullanılır.
 """
 import json, os
 
@@ -59,6 +62,31 @@ def yaz(guncel):
     bilinmeyen = set(guncel) - set(ANAHTARLAR)
     if bilinmeyen: raise KeyError(f"bilinmeyen ayar: {sorted(bilinmeyen)}")
     d = oku(); d.update({k: v for k, v in guncel.items() if v is not None})
+    os.makedirs(ayar_dizini(), exist_ok=True); p = ayar_dosyasi()
+    with open(p + ".tmp", "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(p + ".tmp", p)
+    return p
+
+
+def _aygit_anahtari(giris, cikis):
+    return f"{giris} -> {cikis}"
+
+
+def d_ek_oku(giris, cikis):
+    """(ms, nereden): giriş / çıkış aygıt adları için kayıtlı döngü gecikmesi düzeltmesi. Kayıt yoksa (0.0, None)."""
+    v = os.environ.get("ULAG_D_EK_MS")
+    if v:
+        try: return float(v), "ortam"
+        except ValueError: pass
+    k = (oku().get("gecikme") or {}).get(_aygit_anahtari(giris, cikis))
+    if isinstance(k, dict) and isinstance(k.get("d_ek_ms"), (int, float)): return float(k["d_ek_ms"]), "ayar"
+    return 0.0, None
+
+
+def d_ek_yaz(giris, cikis, d_ek_ms, **ek):
+    """Aygıt çiftinin düzeltmesini ayar dosyasına yazar (öteki anahtarlar korunur). ek: ölçüm özeti (D, oynama, tarih…)."""
+    d = oku(); g = d.get("gecikme") if isinstance(d.get("gecikme"), dict) else {}
+    g[_aygit_anahtari(giris, cikis)] = {"d_ek_ms": round(float(d_ek_ms), 2), **ek}; d["gecikme"] = g
     os.makedirs(ayar_dizini(), exist_ok=True); p = ayar_dosyasi()
     with open(p + ".tmp", "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, indent=1)
     os.replace(p + ".tmp", p)

@@ -11,6 +11,7 @@
   ulag denetle            bütün parçaların sağlık denetimi
   ulag denetle DİZİN      yalnız model paketini denetle (sağlama toplamları)
   ulag cihazlar           ses aygıtlarını listele (--cihaz için)
+  ulag gecikme [--cihaz AD]  hoparlör → mikrofon gecikmesini ölçer, yankı giderici için aygıta göre kaydeder (~25 s ses çalar)
 `python -m ulag ...` aynı işi görür. Kapanış temizdir: istemci → sunucu → beyin → TTS eklentisi kendiliğinden çıkar."""
 import argparse, json, os, sys
 
@@ -53,6 +54,9 @@ def main(argv=None):
         print(f"paket sağlam: {p.kok} · köprü {p.m['kopru']} · profil {p.profil} · {len(p.m['dosyalar'])} dosya"); return 0
     if argv[:1] == ["cihazlar"]:
         return _cihazlar()
+    if argv[:1] == ["gecikme"]:
+        from .gecikme import main as gecikme_main
+        return gecikme_main(argv[1:])
     sunucu = argv[:1] == ["sunucu"]
     if sunucu: argv = argv[1:]
     from . import ayar as _ayar

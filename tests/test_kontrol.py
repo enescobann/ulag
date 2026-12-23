@@ -17,8 +17,10 @@ def gonder(yol, k):
 
 def main():
     yol = SI.soket_adresi(os.path.join(tempfile.mkdtemp(), "k.sock")); kapi = Kapi("ac"); bitti = threading.Event(); n = 0
-    gelen = []
-    th = threading.Thread(target=kontrol_sunucu, args=(yol, kapi, bitti, lambda m: None, lambda t, k: gelen.append((t, k)) or "yaz"), daemon=True)
+    gelen = []; ek_gelen = []
+    def _ek_hata(arg): raise ValueError("bozuk")
+    ek = {"isaret": lambda arg: ek_gelen.append(arg) or "123", "olcum": _ek_hata}       # S8: rehberli kayıt aracının ek komutları
+    th = threading.Thread(target=kontrol_sunucu, args=(yol, kapi, bitti, lambda m: None, lambda t, k: gelen.append((t, k)) or "yaz", ek), daemon=True)
     th.start()
     for _ in range(50):
         if SI.adres_var(yol): break
@@ -31,6 +33,8 @@ def main():
     assert gonder(yol, 'yaz {"text": "yarın hava nasıl?", "kes": false}') == "tamam yaz" and gelen[-1] == ("yarın hava nasıl?", False); n += 1  # S11a
     assert gonder(yol, 'yaz {"text": "dur", "kes": true}') == "tamam yaz" and gelen[-1] == ("dur", True); n += 1
     assert gonder(yol, 'yaz {"text": "  "}').startswith("hata") and gonder(yol, "yaz bozuk").startswith("hata") and len(gelen) == 2; n += 1
+    assert gonder(yol, 'isaret {"ad": "k"}') == "tamam 123" and ek_gelen == ['{"ad": "k"}']; n += 1      # S8 ek komut
+    assert gonder(yol, "olcum") == "hata olcum: bozuk" and gonder(yol, "cal x").startswith("hata bilinmeyen"); n += 1
     assert gonder(yol, "dur") == "tamam dur"; th.join(2); assert bitti.is_set() and not th.is_alive() and (SI.tcp_mi(yol) or not os.path.exists(yol)); n += 1
     assert [x[1] for x in kapi.log] == ["kapali", "ac", "bas", "bas_birakti"]; n += 1
     print(f"test_kontrol: {n}/{n} geçti ({'TCP' if SI.tcp_mi(yol) else 'Unix soketi'})")

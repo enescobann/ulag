@@ -83,6 +83,28 @@ def _win_oncelik(tid):
     except Exception as e: return f"yok: {e!r}"[:120]
 
 
+SANAL_AYGITLAR = {"default", "pipewire", "pulse", "sysdefault"}
+
+
+def _wpctl_ad(hedef):
+    """(node.name, node.description) — PipeWire'ın varsayılan aygıtı; wpctl yoksa (None, None)."""
+    import re, shutil, subprocess
+    if not shutil.which("wpctl"): return None, None
+    try: out = subprocess.run(["wpctl", "inspect", hedef], capture_output=True, text=True, timeout=3).stdout
+    except Exception: return None, None
+    ad = re.search(r'node\.name = "([^"]+)"', out); ac = re.search(r'node\.description = "([^"]+)"', out)
+    return (ad.group(1) if ad else None), (ac.group(1) if ac else None)
+
+
+def aygit_kimligi(giris, cikis):
+    """Gecikme düzeltmesinin anahtarı: PortAudio adı "default" / "pipewire" gibi sanal bir ad ise arkasındaki gerçek aygıt
+    (Linux, PipeWire node.name). 22 Ara: PortAudio dizüstü hoparlörüne de Bluetooth kulaklığa da "default" diyor; ham kestirim
+    hoparlörde 70, kulaklıkta 317 ms. Dönüş: (giriş, çıkış, okunur açıklama)."""
+    g, gd = _wpctl_ad("@DEFAULT_AUDIO_SOURCE@") if giris in SANAL_AYGITLAR else (None, None)
+    c, cd = _wpctl_ad("@DEFAULT_AUDIO_SINK@") if cikis in SANAL_AYGITLAR else (None, None)
+    return g or giris, c or cikis, f"{gd or giris} → {cd or cikis}"
+
+
 def aygit_sec(sd, device, windows=None):
     """Windows'ta aygıt verilmemişse varsayılan giriş/çıkışın WASAPI karşılığı (Windows sınaması Ö8, 1 Ara 2026): sounddevice'ın
     varsayılanı MME; 10 ms blok / 20 ms gecikmeyle sürekli taşıyordu (oturum başına yüzlerce taşma, kesik ses, yanlış tanıma).
@@ -124,7 +146,7 @@ class LiveMic:
     max_s > 0: o kadar saniye sonra kendiliğinden durur. jitter_blocks: çıkış FIFO'sunun başlangıç dolgusu (10 ms'lik blok)."""
 
     def __init__(self, on_block, player, device=None, aec="livekit", hooks=(), gate=None, rec_dir=None, max_s=0.0,
-                 jitter_blocks=3, latency=("low", 0.02), warm_blocks=100, inject=None, rt=True):
+                 jitter_blocks=3, latency=("low", 0.02), warm_blocks=100, inject=None, rt=True, sifir_giris=False, d_ek_ms=None):
         # 26 Kas varsayılanları (runs/s0b/cihaz_*; S0b_ilerleme.md): rtkit'siz "low" + 2 blokta PortAudio → ALSA → PipeWire yolu ara sıra
         # 20–63 ms takılıyor (yüksüz 2, tam yükte 13–15 taşma / 10 dk). Çıkış 50 ms + 4 blok yüksüzde temizdi ama yabancı yükte yine
         # taştı. rtkit (geri çağırma RR 15, işçi RR 10): 12 çekirdek dolu iken "low" + 2 blokta 0 taşma, geri çağırma ≤11,4 ms.
@@ -159,6 +181,53 @@ class LiveMic:
         # (kullanıcı sesi yerine). Sistemin cevabı gerçek cihazdan çalar; cihaz zamanlaması ve yük gerçek, akustik yol yok.
         self.inject = None if inject is None else np.asarray(inject, np.int16)
         self.rt = rt; self.cb_tid = None; self.rt_durum = {}
+        # Rehberli kayıt aracı (S8, 9 Ara; denetim soketinden, varsayılan davranış değişmez):
+        #   cal(pcm, ad)      → sinyal çıkışa karıştırılır (yankı giderici referans olarak görür, out.wav'a girer)
+        #   enjekte(pcm, ad)  → sinyal mikrofon bloğuna eklenir (yankı gidericiden sonra; sahte kullanıcı)
+        #   ek_log: [tür, ad, a0, a1] (a = örnek, ses saati); olcum_al(): son çağrıdan beri düzey özeti
+        #   sifir_giris: gerçek mikrofon yerine sıfır (kuru koşuda odanın sesi kaydedilmez)
+        self.sifir_giris = bool(sifir_giris); self.ek_lock = threading.Lock()
+        #   d_ek_ms: PortAudio'nun bildirmediği döngü gecikmesi (chirp ölçümü − kestirim; 22 Ara dizüstü: 135 − 70 = 65 ms). d_est'e eklenir.
+        #   None: aygıt açılınca ayardan (`ulag gecikme` aygıt çiftine göre yazar; yoksa 0). Sayı: elle verilen değer.
+        self.d_ek_ms = None if d_ek_ms is None else float(d_ek_ms); self.d_ek_kaynak = None if d_ek_ms is None else "elle"
+        self.ek_cal = []; self.ek_enj = []; self.ek_log = []
+        self._olc_sifirla()
+
+    def _olc_sifirla(self):
+        self.olc = {"blok": 0, "ham_tepe": 0.0, "ham_kare": 0.0, "kirpik_blok": 0, "giden_tepe": 0, "giden_kare": 0.0,
+                    "taşma0": {k: self.stats[k] for k in ("in_overflow", "out_underflow", "fifo_underrun")}}
+
+    def olcum_al(self):
+        """Son çağrıdan beri: ham mikrofon tepe / RMS (dBFS), kırpılan blok, sunucuya giden sesin tepe / RMS'i, taşma artışları."""
+        with self.ek_lock:
+            o = self.olc; n = max(o["blok"], 1)
+            db = lambda x: round(20 * np.log10(max(x, 1e-9)), 1)
+            r = {"sure_s": round(o["blok"] * BLOCK / SR, 2), "ham_tepe_db": db(o["ham_tepe"]), "ham_rms_db": db(np.sqrt(o["ham_kare"] / (n * BLOCK))),
+                 "kirpik_blok": o["kirpik_blok"], "giden_tepe_db": db(o["giden_tepe"] / 32768), "giden_rms_db": db(np.sqrt(o["giden_kare"] / (n * BLOCK)) / 32768),
+                 "tasma": {k: max(0, self.stats[k] - v) for k, v in o["taşma0"].items()}}
+            self._olc_sifirla()
+        return r
+
+    def cal(self, pcm, ad=""):
+        with self.ek_lock: self.ek_cal.append({"ad": ad, "pcm": np.asarray(pcm, np.int16), "i": 0, "a0": None})
+
+    def enjekte(self, pcm, ad=""):
+        with self.ek_lock: self.ek_enj.append({"ad": ad, "pcm": np.asarray(pcm, np.int16), "i": 0, "a0": None})
+
+    def ek_kalan(self):
+        with self.ek_lock:
+            return {"cal": int(sum(len(q["pcm"]) - q["i"] for q in self.ek_cal)), "enjekte": int(sum(len(q["pcm"]) - q["i"] for q in self.ek_enj))}
+
+    def _ek_karistir(self, kuyruk, tur, a, x):
+        """Kuyruğun başındaki öğeden bu bloğa düşen kısmı x'e (int32) ekler; biten öğe ek_log'a yazılır. Öğeler sırayla çalar."""
+        i = 0
+        while kuyruk and i < len(x):
+            q = kuyruk[0]
+            if q["a0"] is None: q["a0"] = a + i
+            m = min(len(x) - i, len(q["pcm"]) - q["i"])
+            x[i:i + m] += q["pcm"][q["i"]:q["i"] + m]; q["i"] += m; i += m
+            if q["i"] >= len(q["pcm"]):
+                kuyruk.pop(0); self.ek_log.append([tur, q["ad"], int(q["a0"]), int(a + i)])
 
     # ------------------------------------------------------------- PortAudio geri çağırması (yalnız kopya)
     def _cb(self, indata, outdata, frames, tinfo, status):
@@ -221,6 +290,7 @@ class LiveMic:
                 while len(acc) >= BLOCK and not self._stop.is_set():
                     t0 = SI.simdi_ns()
                     raw = acc[:BLOCK]; acc = acc[BLOCK:]
+                    if self.sifir_giris: raw = np.zeros(BLOCK, np.float32)
                     if not self._go.is_set() or warm < self.warm_blocks:      # ısınma: saat işlemez
                         warm += 1
                         if self.rt and "cb" not in self.rt_durum and self.cb_tid is not None:
@@ -242,7 +312,7 @@ class LiveMic:
                             self.stats["fifo_tamamlama"] = int(max(eksik, 0))
                     a = j * BLOCK
                     with self.out_lock: fifo_ms = len(self.out_fifo) / SR_DEV * 1000     # bu bloğun çıkışı bu kadar sonra çalınır
-                    d = (d_in + d_out) * 1000 + fifo_ms; self.d_est.append(round(d, 2))
+                    d = (d_in + d_out) * 1000 + fifo_ms + self.d_ek_ms; self.d_est.append(round(d, 2))
                     if self.aec is not None:
                         if hasattr(self.aec, "set_delay") and j % 50 == 0:     # AEC3'e ipucu: son 0,5 s'nin ortancası (kendi kestirimi de var)
                             self.aec.set_delay(float(np.median(self.d_est[-50:])))
@@ -251,6 +321,9 @@ class LiveMic:
                     blk = np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
                     if self.inject is not None and a < len(self.inject):
                         xi = self.inject[a:a + BLOCK]; blk = np.clip(blk.astype(np.int32) + np.pad(xi, (0, BLOCK - len(xi))), -32768, 32767).astype(np.int16)
+                    if self.ek_enj:
+                        with self.ek_lock:
+                            x = blk.astype(np.int32); self._ek_karistir(self.ek_enj, "enjekte", a, x); blk = np.clip(x, -32768, 32767).astype(np.int16)
                     tepe = float(np.max(np.abs(raw)))
                     self.ham_sessiz = self.ham_sessiz + 1 if tepe < 1e-4 else 0     # < −80 dBFS
                     self.ham_kirpik = self.ham_kirpik + 1 if tepe >= 0.99 else 0
@@ -259,6 +332,13 @@ class LiveMic:
                     for h in self.hooks: h(j, a)
                     self.on_block(j, a, blk)
                     o = self.player.render(a, BLOCK); self.n_out = a + BLOCK
+                    if self.ek_cal:
+                        with self.ek_lock:
+                            x = o.astype(np.int32); self._ek_karistir(self.ek_cal, "cal", a, x); o = np.clip(x, -32768, 32767).astype(np.int16)
+                    with self.ek_lock:
+                        oc = self.olc; oc["blok"] += 1; oc["ham_tepe"] = max(oc["ham_tepe"], tepe); oc["ham_kare"] += float(np.dot(raw, raw))
+                        oc["kirpik_blok"] += int(tepe >= 0.99); g = blk.astype(np.float64)
+                        oc["giden_tepe"] = max(oc["giden_tepe"], int(np.max(np.abs(g)))); oc["giden_kare"] += float(np.dot(g, g))
                     ref = o.astype(np.float32) / 32768.0
                     y48 = up.resample_chunk(ref)
                     with self.out_lock: self.out_fifo = np.concatenate([self.out_fifo, y48.astype(np.float32)])
@@ -290,6 +370,11 @@ class LiveMic:
         self.dev_info = {"in": di["name"], "out": do["name"], "api": api, "latency_s": list(self.stream.latency), "sr": SR_DEV,
                          "block": BLOCK_DEV, "jitter_blocks": self.jitter, "aec": self.aec_kind, "rt": self.rt_durum}
         if geri: self.dev_info["wasapi_hatasi"] = geri
+        if self.d_ek_ms is None:
+            from . import ayar
+            g, c, _ = aygit_kimligi(di["name"], do["name"])
+            self.d_ek_ms, self.d_ek_kaynak = ayar.d_ek_oku(g, c)
+        self.dev_info.update(d_ek_ms=self.d_ek_ms, d_ek_kaynak=self.d_ek_kaynak)
         th = threading.Thread(target=self.run, name="livemic", daemon=True); th.start()
         self.stream.start(); self.t_start = time.time()
         return th
