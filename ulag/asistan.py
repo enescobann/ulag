@@ -28,7 +28,8 @@ class AsistanHatasi(RuntimeError):
 
 class Asistan:
     def __init__(self, paket=None, profil=None, mikrofon="canli", cikti=None, kip="ac", aec="livekit", tts="eklenti", kayit=False,
-                 sure_s=0.0, python=None, klavye=False, cihaz=None, ses=True, port=8790, d_ek_ms=None, hafiza=True, hafiza_blok=True, hafiza_ham=800, n_ctx=0):
+                 sure_s=0.0, python=None, klavye=False, cihaz=None, ses=True, port=8790, d_ek_ms=None, hafiza=True, hafiza_blok=True, hafiza_ham=800, n_ctx=0,
+                 araclar=None):
         from . import paket as P, ayar
         paket = paket or ayar.yol("paket")                                  # S10f: `ulag kur` ayarı; yoksa paketsiz (geliştirme yolları)
         self.paket = P.yukle(paket) if paket else None                     # erken ve açık hata (bozuk paket başlatılmaz)
@@ -46,6 +47,9 @@ class Asistan:
         self.hafiza_dizini = (H.dizin() if hafiza is True else os.path.abspath(hafiza)) if hafiza else None
         self.n_ctx = int(n_ctx)                          # 0: kendiliğinden (hafıza bloğu açıksa 8.192, değilse 4.096)
         self.hafiza_blok, self.hafiza_ham = bool(hafiza_blok), int(hafiza_ham)   # M2: çıkarım + blok + ham döküm; 23 Ara kararıyla varsayılan AÇIK
+        from .arac import AracKaydi                                        # S9 araç çağırma (23 Ara; arac/PLAN §3): modüler kayıt
+        self.araclar = araclar if isinstance(araclar, AracKaydi) else AracKaydi(araclar or ())
+        self._arac_th = None; self._arac_i = 0; self._arac_suruyor = False; self._onay_bekleyen = set()
 
     # ------------------------------------------------------------------ yaşam döngüsü
     def baslat(self, hazir_s=180):
@@ -82,6 +86,9 @@ class Asistan:
         if self.n_ctx: cmd += ["--n_ctx", str(self.n_ctx)]
         if self.hafiza_dizini and not self.mikrofon.startswith("dosya:"):
             cmd += ["--hafiza_blok", str(int(self.hafiza_blok)), "--hafiza_ham", str(self.hafiza_ham)]
+        if len(self.araclar):                                              # S9: tanımlar dosyaya, yürütücüler bu süreçte kalır
+            if self.mikrofon.startswith("dosya:"): raise AsistanHatasi("araç çağırma dosya mikrofonunda yok (yürütme yazılı söz yolundan)")
+            self.araclar.yaz(self.cikti + ".araclar.json"); cmd += ["--araclar", self.cikti + ".araclar.json"]
         env = SI.cocuk_ortami(dict(os.environ))                            # S11c: paylaşılan anahtar (TCP) + UTF-8 kipi (Windows)
         if self.paket: env["ULAG_PAKET"] = self.paket.kok; env.setdefault("ULAG_PAKET_DENETIM", "tam")
         self._log = open(self.cikti + ".log", "ab")
@@ -96,9 +103,73 @@ class Asistan:
                 time.sleep(0.1)
         except BaseException:                       # açılışta Ctrl+C ya da zaman aşımı: yarım açılmış süreç ağacı sahipsiz kalmasın (2 Ara)
             self.zorla_durdur(); self._log.close(); raise
+        self._arac_baslat()
         return self
 
     def calisiyor(self): return self.p is not None and self.p.poll() is None
+
+    # ------------------------------------------------------------------ S9 araç çağırma (report/mimari/arac/PLAN.md §3)
+    def arac_ekle(self, x, islev=None):
+        """Araç ekle: @arac işlevi / tür ipuçlu işlev ya da OpenAI biçiminde tanım (+ islev). Sistem çalışırken eklenen araç bir sonraki
+        baslat()'ta isteme girer (oturum içi değişiklik sonraki adım: arac/PLAN §3). Dönüş: aracın adı."""
+        return self.araclar.ekle(x, islev)
+
+    def arac_sil(self, ad):
+        """Aracı kaldır (çalışırken: sonraki baslat()'ta isteme yansır; o ana dek çağrılırsa 'böyle bir araç yok' döner)."""
+        self.araclar.sil(ad)
+
+    def _arac_baslat(self):
+        import threading
+        if not len(self.araclar) or self._arac_th is not None: return
+        self._arac_th = threading.Thread(target=self._arac_isci, name="araclar", daemon=True); self._arac_th.start()
+
+    def _arac_isci(self):
+        """Kesinleşen çağrıları yürüt: geçmişe (commit: cevap kesilmeden bitti) giren asistan mesajının tool_calls'ı. Sonuç(lar) tek
+        bir yazılı söz olarak (arac=true, <tool_response> blokları) beyne döner. Onay isteyen araçlar (ulag.onay) ilk çağrıda yürütülmez."""
+        from .mesajlar import oku
+        yol = os.path.join(self.cikti, "mesajlar_tum.json")
+        while self.calisiyor():
+            tum = oku(yol)
+            if len(tum) < self._arac_i: self._arac_i = len(tum)              # geçmiş sıfırlandı (yeni oturum)
+            for i in range(self._arac_i, len(tum)):
+                m = tum[i]
+                if m.get("role") != "assistant" or not m.get("tool_calls"): continue
+                self._arac_suruyor = True
+                try:
+                    j = next((k for k in range(i - 1, -1, -1) if tum[k].get("role") == "user"), None)
+                    kul = tum[j].get("content", "") if j is not None else ""
+                    sordu = j is not None and any(x.get("role") == "assistant" and (x.get("content") or "").rstrip().endswith("?")
+                                                  for x in tum[max(0, j - 1):j])          # asistan hemen önce soru sordu (onay)
+                    yan = [self._arac_yurut(c, kul, sordu) for c in m["tool_calls"]]
+                    metin = "\n".join("<tool_response>\n" + json.dumps(y, ensure_ascii=False, default=str) + "\n</tool_response>" for y in yan)
+                    self._gonder("yaz " + json.dumps({"text": metin, "arac": True}, ensure_ascii=False))
+                except Exception as e:
+                    with open(self.cikti + ".araclar.jsonl", "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"t": time.time(), "hata": repr(e)[:300]}, ensure_ascii=False) + "\n")
+                finally: self._arac_suruyor = False
+            self._arac_i = max(self._arac_i, len(tum))
+            time.sleep(0.03)
+
+    def _arac_yurut(self, c, kullanici, sordu=False):
+        from . import arac as A
+        f = c.get("function") or {}; ad = f.get("name")
+        try: arg = json.loads(f.get("arguments") or "{}")
+        except ValueError: arg = {}
+        t0 = time.perf_counter(); ust = self.araclar.ust(ad)
+        if ust.get("onay"):                     # geri alınamaz: kullanıcı açıkça onaylamadan yürütülmez
+            if ad not in self._onay_bekleyen and not (sordu and A.onay_cevabi_mi(kullanici)):
+                self._onay_bekleyen.add(ad); y = A.onay_istegi(ad, arg)
+            else:
+                r = A.onay_cevabi_mi(kullanici)
+                if r is None: y = A.onay_istegi(ad, arg)
+                else:
+                    self._onay_bekleyen.discard(ad)
+                    y = self.araclar.yurut({"ad": ad, "arg": arg}) if r else {"durum": "iptal", "not": "Kullanıcı onaylamadı; işlem yapılmadı."}
+        else: y = self.araclar.yurut({"ad": ad, "arg": arg})
+        with open(self.cikti + ".araclar.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": time.time(), "ad": ad, "arg": arg, "sonuc": y, "ms": round(1000 * (time.perf_counter() - t0), 1)},
+                                ensure_ascii=False, default=str) + "\n")
+        return y
 
     def bekle(self, timeout=None):
         """Sistem kendiliğinden bitene dek bekle (dosya mikrofonunda senaryolar bitince). Dönüş: çıkış kodu."""
@@ -164,7 +235,8 @@ class Asistan:
         t_son = time.monotonic() + zaman_asimi
         while time.monotonic() < t_son:
             ms = self.mesajlar(); cev = [m for m in ms if m.get("role") == "assistant"]
-            if len(cev) > n and not cev[-1].get("acik"): return cev[-1].get("content", "")
+            if len(cev) > n and not cev[-1].get("acik") and not cev[-1].get("tool_calls") and not self._arac_suruyor:
+                return cev[-1].get("content", "")             # S9: araç çağrısı varsa sonucun cevabı beklenir
             if not self.calisiyor(): raise AsistanHatasi("sistem kapandı")
             time.sleep(0.05)
         raise AsistanHatasi(f"{zaman_asimi} s içinde cevap gelmedi")

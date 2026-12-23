@@ -122,7 +122,8 @@ def _row(i, ev, t_rx, t0, t1, t_out, body, le, err, toks_txt, g):
     return r
 
 
-def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_ms=0.0, stats_path=None, lazy_last=False, mesaj_yol=None, **kw):
+def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_ms=0.0, stats_path=None, lazy_last=False, mesaj_yol=None,
+        araclar_yol=None, **kw):
     t_load = time.perf_counter()
     if mock: brain = MockBrain(**(mock_kw or {}))
     else:
@@ -132,9 +133,14 @@ def run(sock, warmup=True, rows_path=None, mock=False, mock_kw=None, inject_out_
     _capture_gen(brain)
     wu = brain.warmup() if warmup else 0.0
     if lazy_last and not mock: brain.lazy_last = True       # G3 kararı (18 Kas): ısınmadan SONRA açılır (ısınma eski yolla)
+    n_arac = 0
+    if araclar_yol and not mock:                            # S9 (arac/PLAN §3): araç farkında üretim; tanımlar Asistan(araclar=...)'dan
+        from . import arac as A
+        tanim, tur = A.zaman_tanimlari(A.yukle(araclar_yol)); n_arac = len(tanim)
+        if tanim: brain.araclari_kur(A.cagri_dilbilgisi(tanim, tur, coklu=False))
     q = queue.Queue(); stats = {"n_cmd": 0, "errors": [], "warmup_ms": wu, "load_s": load_s, "engine": getattr(brain, "engine", "?"),
                                 "cfg": getattr(brain, "cfg", {}), "pid": os.getpid(), "mock": mock, "inject_out_ms": inject_out_ms,
-                                "rows": rows_path, "lazy_last": bool(lazy_last)}
+                                "rows": rows_path, "lazy_last": bool(lazy_last), "n_arac": n_arac}
     rf = open(rows_path, "w", buffering=1, encoding="utf-8") if rows_path else None
     mq = None
     if mesaj_yol and hasattr(brain, "mesajlar"):          # S10e: commit / rebuild sonrası geçmişin anlık görüntüsü (arka iş parçacığında;
@@ -238,12 +244,13 @@ if __name__ == "__main__":
     ap.add_argument("--cpus", default="", help="süreç çekirdekleri (ör. 0-7)")
     ap.add_argument("--lazy_last", type=int, default=0, choices=[0, 1], help="G3 kararı: gen'in son token'ını decode etmeden yayımla")
     ap.add_argument("--n_ctx", type=int, default=0, help="beyin bağlam boyu (0: LlamaBrain varsayılanı 4.096; hafıza bloğu için 8.192, 23 Ara)")
+    ap.add_argument("--araclar", default=None, help="S9: araç tanımları (JSON listesi, OpenAI biçimi); verilirse araç farkında üretim")
     ap.add_argument("--mesajlar", default=None, help="S10e: sohbet geçmişi (OpenAI tarzı mesaj listesi) anlık görüntüsü, JSON")
     a = ap.parse_args()
     if a.cpus:
         lo, _, hi = a.cpus.partition("-")
         from . import sistem as SI; SI.cekirdek_sabitle(range(int(lo), int(hi or lo) + 1))
-    st = run(a.sock, warmup=not a.no_warmup, rows_path=a.rows, mock=a.mock, stats_path=a.stats, inject_out_ms=a.inject_out_ms, lazy_last=bool(a.lazy_last), mesaj_yol=a.mesajlar,
+    st = run(a.sock, warmup=not a.no_warmup, rows_path=a.rows, mock=a.mock, stats_path=a.stats, inject_out_ms=a.inject_out_ms, lazy_last=bool(a.lazy_last), mesaj_yol=a.mesajlar, araclar_yol=a.araclar,
              **({"n_ctx": a.n_ctx} if a.n_ctx and not a.mock else {}),
              mock_kw=dict(cmd_ms=a.mock_cmd_ms, fork_ms=a.mock_fork_ms, tok_ms=a.mock_tok_ms, smp_ms=a.mock_smp_ms))
     print("P3 bitti", json.dumps({k: v for k, v in st.items() if k != "cfg"}, ensure_ascii=False, default=str), flush=True)

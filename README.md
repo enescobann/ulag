@@ -220,7 +220,7 @@ with Asistan(ses=False) as a:
 
 | Yöntem | İşlev |
 |---|---|
-| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None, ses=True, d_ek_ms=None, hafiza=True, hafiza_blok=True, hafiza_ham=800, n_ctx=0)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir. `ses=False`: tam metin kipi. `d_ek_ms`: döngü gecikmesi düzeltmesi (ms); verilmezse `ulag gecikme` kaydı. `hafiza`: `True` varsayılan dizin, dizin yolu, `False` kapalı. `hafiza_blok`: oturum sonu çıkarımı ve oturum başı bloğu; `hafiza_ham`: bloktaki ham döküm (token). `n_ctx`: bağlam boyu (0: hafıza bloğuyla 8.192, değilse 4.096) |
+| `Asistan(paket=None, kip="ac", cihaz=None, aec="livekit", kayit=False, cikti=None, ses=True, d_ek_ms=None, hafiza=True, hafiza_blok=True, hafiza_ham=800, n_ctx=0, araclar=None)` | Model paketini hemen denetler; eksik ya da bozuksa `PaketHatasi` verir. `ses=False`: tam metin kipi. `d_ek_ms`: döngü gecikmesi düzeltmesi (ms); verilmezse `ulag gecikme` kaydı. `hafiza`: `True` varsayılan dizin, dizin yolu, `False` kapalı. `hafiza_blok`: oturum sonu çıkarımı ve oturum başı bloğu; `hafiza_ham`: bloktaki ham döküm (token). `n_ctx`: bağlam boyu (0: hafıza bloğu ya da araç varsa 8.192, değilse 4.096). `araclar`: araç listesi (aşağıda) |
 | `baslat()`, `durdur()` | Süreçleri başlatır / temiz biçimde kapatır. Nesne bağlam yöneticisi (`with`) olarak da kullanılabilir |
 | `dinleme("ac" \| "kapat")` | Dinlemeyi açar ya da kapatır |
 | `bas()`, `birak()` | Bas-konuş |
@@ -229,6 +229,7 @@ with Asistan(ses=False) as a:
 | `olaylar(tur=None, takip=True)` | `events.jsonl` satırlarını sözlük olarak verir; `takip=True` iken sistem çalıştıkça yenilerini bekler |
 | `mesajlar()` | Sohbet geçmişi (`role`, `content`) |
 | `hafiza()`, `unut(kimlik)` | Hafızanın tamamı (sözlük); bir oturumu ya da kaydı siler |
+| `arac_ekle(islev)`, `arac_sil(ad)` | Araç ekler / kaldırır (sonraki `baslat()`'ta geçerli); başlangıç kümesi `Asistan(araclar=[...])` |
 | `calisiyor()`, `bekle()` | Sistemin çalışıp çalışmadığı; çıkışı bekleyip çıkış kodunu döndürür |
 
 Olaylar sözlük olarak verilir; `type` alanı olayın türünü, `body` alanı içeriğini taşır. Örneğin `decision` olayları asistanın
@@ -242,6 +243,46 @@ değişebilir.
  {"role": "user", "content": "Kahvaltıda ne yesem?"},
  {"role": "assistant", "content": "Menemen güzel olur, yanına…"}]
 ```
+
+### Araç çağırma
+
+Asistan, Python işlevlerini araç olarak çağırabilir (alarm kurmak, bir servise sormak, mesaj göndermek gibi). Araçlar dışarıdan
+tanımlanır; tanım işlevin tür ipuçlarından ve belge metninden çıkarılır:
+
+```python
+from ulag.asistan import Asistan
+from ulag.arac import arac, Zaman
+
+@arac(gelecek=True)
+def alarm_kur(zaman: Zaman, etiket: str = ""):
+    """Belirtilen saate alarm kurar.
+        zaman: alarmın çalacağı an (ör. 'yarın sabah yedi buçuk')
+        etiket: alarmın adı"""
+    ...                                   # alarmı kuran kendi kodunuz; dönüş sözlüğü modele sonuç olarak gider
+
+@arac(onay=True)                          # geri alınamaz işlem: yürütmeden önce kullanıcıya sorulur
+def mesaj_gonder(kisi: str, metin: str):
+    """Bir kişiye kısa mesaj gönderir.
+        kisi: alıcının adı
+        metin: mesajın metni"""
+    ...
+
+with Asistan(ses=False, araclar=[alarm_kur, mesaj_gonder]) as a:
+    print(a.sor("Yarın sabah yedi buçuğa alarm kurar mısın?"))
+```
+
+- **Türler.** `str`, `int`, `float`, `bool`; `Zaman` (ör. "yarın sabah yedi buçuk" → ISO 8601), `Tarih` (gün), `Sure` (ör. "beş dakika"
+  → saniye). Türkçe zaman ve süre ifadelerini kod çözer, model değil. OpenAI biçiminde bir tanım sözlüğü ve işlev de verilebilir.
+- **Akış.** Dil modeli çağrıyı biçim kuralına (dilbilgisi) bağlı yazar; çağrı seslendirilmez. Cevap yalnız çağrıdan oluşuyorsa asistan
+  "Bir saniye." der. Araç, cevap kesilmeden bitip sohbet geçmişine yazıldıktan sonra `Asistan`'ın sürecinde çalışır; kullanıcının araya
+  girdiği cevaptaki çağrı yürütülmez. Sonuç modele döner ve asistan onu söyler.
+- **Onay.** `onay=True` araçta ilk çağrı yürütülmez; asistan kullanıcıya sorar, "evet" gibi bir onaydan sonra yürütülür.
+- **Geçmiş.** `mesajlar()` çağrıları OpenAI biçiminde verir: asistan mesajında `tool_calls`, sonuçlar `role: "tool"`.
+- `arac_ekle(islev)`, `arac_sil(ad)`: değişiklik bir sonraki `baslat()`'ta geçerli olur.
+- Dil modeli araç çağırma için eğitilmedi; Qwen3.5-4B'nin kendi araç şablonu kullanılır. Kendi denemelerimizde tek araçlı isteklerde
+  çağrı ~%90–97 doğru, gerek yokken çağrı ~%3.
+- Araç çağırma dilbilgisi ister: eski kurulumda `ulag kur` yeniden çalıştırılmalı; Windows'un önceden derlenmiş ara katmanında bu
+  sürümde yok.
 
 ### WebSocket sunucusu (OpenAI Realtime uyumlu)
 
@@ -309,8 +350,9 @@ Model paketi her açılışta sağlama toplamlarıyla denetlenir; `ULAG_PAKET_DE
   görülebilir. Sistemin bilgisi modelin eğitim verisiyle sınırlıdır.
 - **Dış arayüz.** WebSocket sunucusu yalnız bu makineden erişilebilir; ağdaki başka cihazlar (telefon) bağlanamaz. OpenAI Realtime
   protokolünün bir alt kümesi desteklenir (yukarıda).
-- **Girdi.** Ses ve yazı. Yazı beyne kullanıcı sözü olarak gider; programdan gelen sonuçlar (araç sonucu) için ayrı bir rol henüz yok.
-- **Araç çağırma.** Asistan yalnız konuşur; komut yürütme ve dış araç kullanımı yok.
+- **Girdi.** Ses ve yazı. Yazı beyne kullanıcı sözü olarak gider; araç sonuçları şablonun araç sonucu biçimiyle gider.
+- **Araç çağırma.** Araçlar oturum açılırken isteme girer; oturum sürerken eklenen araç sonraki açılışta geçerli olur. Kullanıcı
+  sözünü bitirmeden araç çağrılmaz. Yalnız tam metin kipinde ve sesli kipte denendi.
 - **Yankı giderme.** Dizüstü bilgisayarın dahili hoparlörü ve mikrofonuyla denenmiştir. Farklı aygıtlarda ve yüksek kazançta
   başarım değişebilir.
 - **Oturum süresi.** 1 saate kadar süren oturumlarda denenmiştir; daha uzun oturumlar denenmemiştir.
@@ -349,6 +391,7 @@ ulag kur && ulag denetle
 | `ulag/server.py`, `ulag/oturum.py`, `ulag/turn.py`, `ulag/ear_sherpa.py`, `ulag/tts.py`, `ulag/norm.py`, `ulag/tts_eklenti.py` | Sunucu: konuşma tanıma, sıra yönetimi, sentez için metin hazırlama |
 | `ulag/brain.py`, `ulag/brain_p3.py`, `ulag/brain_shim.c` | Beyin: llama.cpp bağlantısı |
 | `ulag/events.py`, `ulag/bus.py`, `ulag/mesajlar.py` | Olay şeması, süreçler arası taşıma, sohbet geçmişi |
+| `ulag/arac.py`, `ulag/zaman_tr.py` | Araç kaydı, istem ve çağrı dilbilgisi; Türkçe zaman ve süre çözümleyici |
 | `ulag/hafiza.py`, `ulag/dilbilgisi.py` | Oturumlar arası hafıza; JSON şemasından dilbilgisi (beyin kısıtlı üretir) |
 | `ulag_piper/` | Ses eklentisi |
 
@@ -365,5 +408,8 @@ python tests/test_paket.py         # model paketi yükleyicisi (kurulu model pak
 python tests/test_mesajlar.py      # sohbet geçmişi (kurulu model paketi gerekir)
 python tests/test_hafiza.py        # hafıza dizini, saklama, silme, çıkarımın uygulanması ve blok (GPU ve model gerekmez)
 python tests/test_hafiza_urun.py   # hafıza uçtan uca: çıkarım, blok, unutma (kurulum ve GPU gerekir)
+python tests/test_zaman_tr.py      # Türkçe zaman ve süre ifadeleri (GPU ve model gerekmez)
+python tests/test_arac.py          # araç kaydı, onay, çağrı metninin seslendirilmemesi (GPU ve model gerekmez)
+python tests/test_arac_urun.py     # araç çağırma uçtan uca (kurulum ve GPU gerekir)
 python tests/test_tts_eklenti.py   # ses eklentisinin süreç içi sentezle aynı sesi ürettiği (eklenti ve Piper sesi gerekir)
 ```

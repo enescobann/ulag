@@ -62,8 +62,8 @@ async def run_metin(sock, out, profile="s6", kontrol=None, max_s=0.0, sess=None,
     t0 = SI.simdi_ns() + 20_000_000
     cli.send(E.make("hello", {"ver": 1, "sr_dev": SR, "sr_in": SR, "sr_out": SR, "block_ms": 10, "D_ms": 0.0, "t_sample": t0, "cfg": cfg}))
 
-    def metin(t, kes=False):
-        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {})}
+    def metin(t, kes=False, arac=False):
+        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {}), **({"arac": True} if arac else {})}
         cli.send(E.make("user_text", body, src="client", a=a)); yazilar.append({"a": a, "t_ns": SI.simdi_ns(), **body})
         return "yaz"
 

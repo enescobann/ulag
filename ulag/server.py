@@ -56,7 +56,7 @@ def jdump(obj, path):
     with open(path, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, default=lambda v: v.item() if hasattr(v, "item") else str(v))
 
 
-def sys_prompt(hafiza=True):
+def sys_prompt(hafiza=True, araclar=True):
     """S2 sesli asistan istemi: SYS_VOICE_V2 (metin ajanı ekler) varsa o, yoksa S1'in SYS_VOICE'u. (ad, metin, sha256[:16])."""
     from . import paket as _P
     pk = _P.aktif()
@@ -69,6 +69,11 @@ def sys_prompt(hafiza=True):
     if hafiza and by and os.path.exists(by):
         blk = open(by, encoding="utf-8").read().strip()
         if blk: nm, txt = nm + "+hafiza", txt + "\n\n" + blk
+    ay = os.environ.get("ULAG_ARACLAR_YOLU")                         # S9 araç çağırma (23 Ara; Asistan(araclar=...), run.py --araclar)
+    if araclar and ay and os.path.exists(ay):
+        from . import arac as A
+        tanim, _ = A.zaman_tanimlari(A.yukle(ay))
+        if tanim: nm, txt = nm + "+arac", A.sistem_istemi(txt, tanim)
     if pk and txt == pk.sistem_istemi["metin"]: return nm, txt, pk.sistem_istemi["sha256"]
     return nm, txt, hashlib.sha256(txt.encode()).hexdigest()[:16]
 
@@ -744,9 +749,9 @@ class Server:
             else:
                 from .brain import pre
                 await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(self.prompt[1])})
-        if self.profile != "s0a" and self.prompt[0].endswith("+hafiza"):      # hafıza bloğunun belirteç boyu: G25 eşiği (2.000) sistem istemini
+        if self.profile != "s0a" and ("+hafiza" in self.prompt[0] or "+arac" in self.prompt[0]):   # araç bloğu da (S9, 23 Ara)      # hafıza bloğunun belirteç boyu: G25 eşiği (2.000) sistem istemini
             from .brain import pre                                            # de sayıyor; blok eşiği doldurunca her sıra boşa rebuild oluyordu
-            base = sys_prompt(hafiza=False)[1]                                # (hiz_olc K2: 40 sırada 18, sıra başı ~0,9 s). Blok kapalıyken bu yol yok.
+            base = sys_prompt(hafiza=False, araclar=False)[1]                                # (hiz_olc K2: 40 sırada 18, sıra başı ~0,9 s). Blok kapalıyken bu yol yok.
             n0 = (await self.bcmd({"op": "rebuild", "seq": 0, "text": pre(base)}))["n_tok"]     # ~50 ms; seq0 oturum açılışında (G0) zaten
             st = (self.warm.get("bus_turn") or {}).get("steps") or []                         # tam istemle yeniden kurulur
             n1 = st[-1]["n_tok"] if st and st[-1]["op"] == "rebuild" and st[-1].get("n_tok") else \

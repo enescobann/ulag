@@ -171,7 +171,7 @@ def kontrol_sunucu(yol, kapi, bitti, yaz, metin=None, ek=None):
                     try:
                         y = json.loads(k[4:]); t = str(y.get("text") or "").strip()
                         if not t or metin is None: raise ValueError("boş yazı" if metin is not None else "yazı desteklenmiyor")
-                        c.sendall(f"tamam {metin(t, bool(y.get('kes')))}\n".encode())
+                        c.sendall(f"tamam {metin(t, bool(y.get('kes')), **({'arac': True} if y.get('arac') else {}))}\n".encode())
                     except (ValueError, AttributeError, TypeError) as e:
                         c.sendall(f"hata yaz: {e}\n".encode())
                     continue
@@ -263,9 +263,9 @@ async def run_client(sock, out, profile="s6", aec="livekit", device=None, kip="a
     mic.go()
     yazilar = []                                                   # S11a: gönderilen yazılı sözler (client.json)
 
-    def metin(t, kes=False):
+    def metin(t, kes=False, arac=False):
         """Yazılı söz → user_text (a = o anki ses saati). Sıra yöneticisi kuyruğa alır; sıra boşalınca söz alır (kes: çalan cevabı keser)."""
-        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {})}
+        a = int(dsp.a); body = {"text": t, **({"kes": True} if kes else {}), **({"arac": True} if arac else {})}
         cli.send(E.make("user_text", body, src="client", a=a)); yazilar.append({"a": a, "t_ns": SI.simdi_ns(), **body})
         return "yaz"
 
