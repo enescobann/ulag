@@ -1,0 +1,47 @@
+# Belge sitesi (MkDocs Material → GitHub Pages). main'e birleştirmede yayımlanır; PR'da yalnız derlenir (bozuk bağlantı denetimi).
+# Bir kez: depo ayarları → Pages → Source: GitHub Actions.
+name: belgeler
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "mkdocs.yml", ".github/workflows/belgeler.yml"]
+  pull_request:
+    paths: ["docs/**", "mkdocs.yml", ".github/workflows/belgeler.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: belgeler-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mkdocs-material==9.8.2"
+      - run: mkdocs build --strict
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  yayinla:
+    if: github.event_name != 'pull_request'
+    needs: derle
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.yayin.outputs.page_url }}
+    steps:
+      - id: yayin
+        uses: actions/deploy-pages@v4
