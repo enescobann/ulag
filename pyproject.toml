@@ -41,6 +41,7 @@ sunucu = ["websockets>=13"]
 [project.urls]
 "Model bankası" = "https://huggingface.co/enescobann/ulag-repo"
 Source = "https://github.com/enescobann/ulag"
+Documentation = "https://enescobann.github.io/ulag/"
 
 [project.scripts]
 ulag = "ulag.__main__:main"

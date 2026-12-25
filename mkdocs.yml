@@ -1,0 +1,67 @@
+site_name: ulag
+site_description: Türkçe konuşan, sözünüzü kesmeyen, tek bilgisayarda çalışan sesli asistan
+site_url: https://enescobann.github.io/ulag/
+repo_url: https://github.com/enescobann/ulag
+repo_name: enescobann/ulag
+edit_uri: edit/main/docs/
+copyright: Kod Apache-2.0 · ulag-piper GPL-3.0 · modeller kendi lisanslarıyla
+
+theme:
+  name: material
+  language: tr
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/weather-night
+        name: Koyu tema
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/weather-sunny
+        name: Açık tema
+  features:
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Giriş: index.md
+  - Kurulum: kurulum.md
+  - Kullanım:
+      - Komut satırı: kullanim.md
+      - Python arayüzü: python.md
+      - Hafıza: hafiza.md
+      - Araçlar: araclar.md
+      - Realtime sunucusu: realtime.md
+  - Mimari: mimari.md
+  - Başvuru:
+      - Yapılandırma: yapilandirma.md
+      - Sorun giderme: sorun-giderme.md
+      - Kısıtlar: kisitlar.md
+      - Lisans: lisans.md
+  - Geliştirme: gelistirme.md
